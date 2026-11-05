@@ -32,12 +32,13 @@ up into the skill. Cross-cutting API facts live in the "GRUB API contracts" sect
 | logic-deadcode-ordering  | ~9  | wrong branch order, zero-as-flag, missing guard, wrong table |
 | buffer-bounds            | ~7  | overflow, off-by-one, truncated length, underflow, validation bypass |
 | null-deref               | ~6  | pointer used before its NULL check |
-| return-value-semantics   | ~6  | ignored return, errno leak, error/success conflation |
-| api-contract             | ~4  | missing format attr, wrong enum domain, incomplete table |
-| double-free-uaf-dangling | ~4  | free twice, dangling pointer across free, wrong allocator |
+| return-value-semantics   | ~9  | ignored return, errno leak (even "cosmetic"), error/success conflation |
+| api-contract             | ~5  | missing format attr, `%lu` vs `grub_size_t`, wrong enum domain, incomplete table |
+| double-free-uaf-dangling | ~6  | free twice, dangling ptr across free (incl. by-value `realloc`), wrong allocator |
 | low-level-ub-platform    | ~4  | shift UB, `sizeof(long)`, `%lx` on 64-bit, address ceiling |
 | const-storage-mutation   | ~2  | writing through `grub_env_get()` result |
 | ci-secret-exposure       | ~1  | secrets printed to CI logs (`set -x`) or passed on argv |
+| trust-boundary-state     | ~2  | OS-writable store (EFI var, NVRAM) loaded into env/script without whitelist/auth |
 
 ---
 
@@ -172,9 +173,17 @@ RTC-less powerpc_ieee1275); `grub_strtoul` signals failure via `grub_errno`, nev
   be detected via `grub_errno == GRUB_ERR_NONE` or `endp[0] != '\0'` (pr124).
 - Confirm the errno-setting op is genuinely non-fatal and no later real-error path relies on that state
   before the clear (pr126).
+- **Before calling a leaked `grub_errno` "cosmetic", trace its consumers to the next error check.** Many
+  GRUB functions end in `return grub_errno;` (`grub_terminfo_set_current`), so a stale
+  `GRUB_ERR_BAD_NUMBER` from an unrelated best-effort `strtoul` turns a successful setup into a failure
+  and the caller silently skips the rest (pr221: console never linked into `terminfo_outputs`). Grep the
+  call chain after the leak for `return grub_errno` / `if (grub_errno)`.
+- `grub_strtoul`'s `~0UL` means **overflow only**; no digits returns 0 with `GRUB_ERR_BAD_NUMBER`, so
+  `n != ~0UL` never detects a bad number (pr246: `exit foo` exits with success). Check `grub_errno`.
 
-**Seen in:** pr115#1, pr124 (endptr), pr126, pr232, 2025-01-0091 (FITHAW thaw unchecked),
-2025-05-0074 (`grub_malloc(0)` misread as error; getline errors unchecked).
+**Seen in:** pr115#1, pr124 (endptr), pr126, pr221, pr232, pr246#1, 2025-01-0091 (FITHAW thaw unchecked),
+2025-05-0074 (`grub_malloc(0)` misread as error; getline errors unchecked), pr124#3 (`+` that is not a
+counter leaves BAD_NUMBER set).
 
 ## buffer-bounds
 
@@ -211,7 +220,10 @@ menu titles) in a shared heap, so an overflow corrupts `grub_mm` metadata. The 4
 
 **Seen in:** pr127#4 (DNS option length), pr146#2 (strcat), pr155#3 (log_sector_size),
 pr159 (missing separator), pr240 (i386/linux.c prot_file_size underflow / memcpy dropped read bounds),
-2025-05-0221 (title length double-increment), pr286 (ELF `SHT_NOBITS` section-bounds exemption bypass).
+2025-05-0221 (title length double-increment), pr286 (ELF `SHT_NOBITS` section-bounds exemption bypass),
+pr324 (RAID10 `validate_segment` rewritten but `far == 0` still accepted with the offset flag: read succeeds
+without writing the buffer; when an MR rewrites a validation condition, re-derive every exempted branch),
+pr245 (`tail += sz` wrong base/length past the NUL).
 
 ## double-free-uaf-dangling
 
@@ -238,7 +250,16 @@ pointer left there is a mismatched free / UAF, not just a leak.
   (NULL here) and free the buffer before `grub_efi_unload_image()`; verify no *new* double-free is
   introduced (freeing the ctx does not free `ctx->file_path`) (pr226).
 
-**Seen in:** pr196#1, pr226#2, 2025-05-0103 (`controller_data`), 2026-01-0039 (static MFA password).
+- **By-value `realloc`:** `p = grub_realloc (p, n)` inside a callee that received `p` by value only
+  changes the callee's copy. Read `grub_realloc` (`kern/mm.c`): when the block cannot grow in place it
+  allocates, copies and **frees the old block**, so the caller keeps a freed pointer (use after free, then a
+  double free at its own `grub_free`) and the new block leaks. A `grub_malloc (1024)` block has exactly 1024
+  payload bytes, so any larger request takes the copy path (pr241#1). Fix: return the buffer (`char **`).
+- A `grub_free (p)` in a retry branch without `p = NULL`, followed by a `goto` to a cleanup label that frees
+  `p` again, is the same shape (pr124#2, `file_info`).
+
+**Seen in:** pr124#2, pr196#1, pr226#2, pr241#1, 2025-05-0103 (`controller_data`), 2026-01-0039 (static MFA
+password).
 
 ## low-level-ub-platform
 
@@ -327,7 +348,12 @@ failures, or extra `--users` becoming stray positionals that lock users out.
 - Confirm GRUB's documented syntax (comma-separated `--users`) and that 2+ names are really emitted
   space-separated (pr89).
 
-**Seen in:** pr89#3, pr135, 2025-06-0183 (error table), 2025-07-0005 (wrong enum mask).
+- `%lu`/`%lx` with a `grub_size_t`/`grub_addr_t` is a `-Wformat` mismatch on **32-bit** ports (there it is
+  `unsigned int`), and `-Werror` is on by default (`configure.ac`, `--disable-werror`). Use `PRIuGRUB_SIZE`
+  / `PRIxGRUB_ADDR`. Confirm the callee carries `__attribute__ ((format ...))` (`grub_real_dprintf` does) and
+  that the file builds for a 32-bit platform (`Makefile.core.def` `enable =`); say it was not compiled (pr241#4).
+
+**Seen in:** pr89#3, pr135, pr241#4, 2025-06-0183 (error table), 2025-07-0005 (wrong enum mask).
 
 ## ci-secret-exposure
 
@@ -351,6 +377,34 @@ GitLab log masking is opt-in per variable and only applies to values meeting its
 `set -x`); pass secrets via `--passphrase-fd`/a file or the environment rather than argv.
 
 **Seen in:** pr238 (`sign-artifacts.sh`/`upload-artifacts.sh` traced the GPG key, passphrase, job token).
+
+---
+
+## trust-boundary-state
+
+**Signature:** new code that imports state from a store the running OS (or a less-privileged party) can
+write — an EFI variable, IEEE 1275 NVRAM (`/options` properties), a saved script/label — straight into
+`grub_env_set()`, script execution or a menu entry, with no whitelist, no attribute check
+(`GRUB_EFI_VARIABLE_RUNTIME_ACCESS`), no lockdown check and no authentication.
+
+**Why GRUB:** security settings are read **once, at module init, from the environment**, and their
+enforcing default only applies when the variable is unset: `GRUB_MOD_INIT(pgp)` takes `sec` from a preset
+`check_signatures` and sets `enforce` only `if (!val)`, so a preset `no` wins and `grub_pubkey_init()` returns
+`SKIP_VERIFICATION`. Lockdown only protects what it explicitly checks. A replayed saved label runs without the
+entry-level `entry->restricted` authentication that `grub_menu_execute_entry()` applies to a live entry.
+
+**False-positive guards:**
+- Find the **exact consumer** of the injected value and show the enforcement it skips (here `pgp.c`
+  init order); a variable nothing reads (`lockdown`, `shim_lock`) is not a finding.
+- State the **writer precondition** honestly: if no writer exists in the tree, who can write the store and
+  with which attributes is "not verifiable from the tree" — do not assert "root can write it via efivarfs".
+- "No capability beyond editing `grub.cfg`" holds only if `grub.cfg` is unauthenticated. Check for `--pubkey`
+  / `check_signatures` / GPG-signed config: there the injected value defeats a documented guarantee.
+- Look for the tree's own precedent for the safe form: `kern/efi/sb.c` honours `MokSBState` only without
+  `RUNTIME_ACCESS`; `appendedsig.c` refuses changes under lockdown; `loadenv` supports a variable whitelist.
+
+**Seen in:** pr247#1 (`GRUB_ENV` variable applied unfiltered after `grub_lockdown()`), pr241 (replayed label
+skips `restricted`; reported as a note because it needs NVRAM write access).
 
 ---
 
@@ -387,7 +441,11 @@ Before Phase 1, read the class entries listed for the subsystem the MR touches:
 
 - **EFI** (chainloader, linux efi, efi_gop, bli, efidisk): double-free-uaf-dangling (file_path
   pool-vs-malloc), resource-leak (handle Close / balanced close_protocol), driver-device-lifecycle
-  (protocol open/close balance), low-level-ub-platform (`sizeof(long)`, ANY_PAGES).
+  (protocol open/close balance), low-level-ub-platform (`sizeof(long)`, ANY_PAGES), trust-boundary-state
+  (variables loaded into the env: attributes, whitelist, lockdown — pr247).
+- **IEEE 1275 core** (init, openfw, cmain, nvram, terminfo console): return-value-semantics (stale errno
+  consumed by `return grub_errno` — pr221), double-free-uaf-dangling (by-value `realloc` — pr241), api-contract
+  (`%lu` vs `grub_size_t` on 32-bit powerpc/i386-ieee1275), trust-boundary-state (NVRAM-saved label replay).
 - **Block / bus drivers** (nvme, xhci/usb, virtio): driver-device-lifecycle (DMA free, ring/queue
   reset, DRIVER_OK, descriptor reuse), buffer-bounds (log_sector_size), low-level-ub-platform
   (64-bit BAR), logic-deadcode-ordering (wait timeout), double-free (controller_data).

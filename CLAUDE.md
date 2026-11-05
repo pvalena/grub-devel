@@ -19,7 +19,7 @@ In short:
   fresh-context **adversarial agent**; the orchestrator (main session) only reads + lints +
   **approves** (spot-checks source only on a red flag). The model per role is configurable and
   interchangeable (don't assume Opus/Sonnet) — see `MEMORY.md` "Review Delegation Model" for
-  the current defaults — and review skill v3.14.0.
+  the current defaults — and the global review skill (check its Version History).
 - **Never** commit, push, modify `grub/`, or edit `data/new.txt`. A separate script
   (`submit-review.sh`, run by a human operator) handles commits and posts review content as
   a public GitLab MR comment. Do not start unrelated work.
@@ -152,4 +152,4 @@ Before marking branches as duplicates, always document explicit reasons and veri
 
 ---
 
-**Last updated**: 2026-10-08
+**Last updated**: 2026-10-27

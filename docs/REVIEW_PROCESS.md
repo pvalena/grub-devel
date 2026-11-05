@@ -31,9 +31,11 @@ A review request enters and leaves the session through automation; the review it
    cycles), and appends the MR number to `data/new.txt` (transient; its absence == nothing queued).
 2. **Pick up** — a human starts the orchestrator interactively, or the `container/` image runs it; it
    reads `data/new.txt` and classifies each id (new vs re-review).
-3. **Review** — one review agent runs Phases 0-6 over the batch and writes artifacts under `reviews/`.
-4. **Double-check** — a *separate, fresh-context* adversarial agent re-verifies every finding and hunts
-   for missed ones.
+3. **Review** — the batch is split into small groups (3-4 MRs each; large ones alone) and one review agent
+   per group runs Phases 0-6 and writes artifacts under `reviews/`; groups run in parallel.
+4. **Double-check** — per group, a *separate, fresh-context* adversarial agent re-verifies every finding
+   and hunts for missed ones; it can also promote an "observation" to an issue (or demote one), in which
+   case the verified chain goes back to the review agent, not into the files by the orchestrator.
 5. **Approve** — the orchestrator reads, runs `helpers/lint-reviews.sh`, and approves; it does **not**
    re-verify against source (only a targeted spot-check on a red flag).
 6. **Submit** — after the session stops, `submit-review.sh` posts each `reviews/prNN.md` **verbatim as a

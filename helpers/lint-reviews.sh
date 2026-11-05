@@ -37,6 +37,9 @@
 #   9. a "**Re-review**:" intro paragraph is at most ~4 lines      [WARN]
 #        - state what changed, don't re-argue it; full analysis goes in
 #          Additional findings (gist) and _investigation.txt (detail)
+#  10. last non-empty line is the review-agent footer              [WARN]
+#        "*Review agent: Claude <model> <version>*" (written by the review
+#        agent; WARN only, since older reviews predate the footer)
 #
 # Exit status: 0 if no FAILs, 1 if any FAIL, 2 on usage error.
 
@@ -135,7 +138,8 @@ for raw in "$@"; do
   fi
 
   # 8. "Additional findings" is a gist, not the analysis -- detail belongs in _investigation.txt
-  af_lines=$(awk '/^## Additional findings/{p=1; next} /^For more details/{p=0} p && NF' "$md" | wc -l)
+  af_lines=$(awk '/^## Additional findings/{p=1; next} /^For more details/ || /^\*Review agent: /{p=0} p && NF' \
+    "$md" | wc -l)
   if [ "$af_lines" -gt 6 ]; then
     warn "'## Additional findings' is $af_lines lines (target <=6) -- move detail to ${id}_investigation.txt, keep only the gist"
   fi
@@ -144,6 +148,14 @@ for raw in "$@"; do
   rr_lines=$(awk '/^\*\*Re-review\*\*:/{p=1} p{print; if (!NF) exit}' "$md" | grep -c '[^[:space:]]')
   if [ "$rr_lines" -gt 4 ]; then
     warn "'**Re-review**:' intro is $rr_lines lines (target <=4) -- state what changed, move analysis to Additional findings / ${id}_investigation.txt"
+  fi
+
+  # 10. review-agent footer on the last non-empty line
+  last="$(awk 'NF {l=$0} END {print l}' "$md")"
+  if [[ "$last" =~ ^\*Review\ agent:\ Claude\ .+\*$ ]]; then
+    ok "footer: $last"
+  else
+    warn "no review-agent footer -- last line should be '*Review agent: Claude <model> <version>*'"
   fi
 done
 

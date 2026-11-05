@@ -29,8 +29,9 @@ refactors, or documentation changes unless explicitly asked.
 
 - **Delegated agents do the reviewing.** You (the orchestrator) do NOT review or
   re-verify source yourself, except a quick targeted spot-check on a genuine red flag.
-- Per batch: **one review agent** (writes the reviews) → **one adversarial agent** in a
-  fresh context (double-checks) → **you approve**.
+- Per **group** of MRs (see step 3 for sizing): **one review agent** (writes the reviews) →
+  **one adversarial agent** in a fresh context (double-checks that group) → **you approve**. A
+  batch is split into several groups, so several agents run in parallel.
 - Spawn agents with the Agent tool, `subagent_type: general-purpose`, and the configured
   delegated-agent model — **`model: sonnet`** by default (the tool rejects explicit ids like
   `claude-sonnet-5`; the `sonnet` alias resolves via the session's subagent-model config).
@@ -43,15 +44,32 @@ refactors, or documentation changes unless explicitly asked.
 2. **Classify each number N** (cheap, do it yourself):
    - re-review if `reviews/prN.md` already exists, else new;
    - confirm the branch exists: `git -C grub rev-parse --verify --quiet prN` (a one-off
-     existence probe; all source reads go through `rtb`, see below).
-3. **Spawn the review agent** (one agent for the whole batch) using the template below.
+     existence probe; all source reads go through `rtb`, see below). A missing branch is an
+     operator problem (`checkout-new.sh` aborts on the first failure): leave that MR out of the
+     batch and flag it in the report — don't review a stale or absent branch;
+   - **rebase pre-flight:** compare `rtb diff --ref origin/master..prN | wc -l` with
+     `rtb diff --ref origin/master...prN | wc -l`. A two-dot diff far larger than the three-dot one
+     (pr218: 39,344 vs 245 lines) means the branch is not rebased: the agents review it regardless,
+     as the MR's own changes (merge-base / three-dot diff), the `.md` carries a one-line note, and the
+     batch report says so — don't let a bogus whole-tree diff reach them;
+   - size it (cheap: `rtb diff --ref origin/master...prN | wc -l`, `rtb log` for the commit count).
+3. **Group the batch and spawn one review agent per group** using the template below.
+   **Sizing:** 3-4 MRs per agent is the norm; 5+ only when every MR is a few lines; a large or
+   complex MR (many commits, new module, crypto/MMU, hundreds of lines) goes alone or with one
+   small one. More, smaller agents catch more issues than one big one (a 21-MR batch ran as 12
+   review agents in rolling waves of ~8-9 concurrent). Re-reviews are sized like new MRs.
+   **Keep an agent table** in your running notes — group → MRs → review-agent id →
+   adversarial-agent id — because after a context compaction `ListAgents` shows only recent
+   agents and `SendMessage` needs the id.
    Run `rtb facts` (the `review-toolbox` read-only wrapper, `~/.claude/skills/review-toolbox/rtb`)
    and paste its output into the prompt so the agent starts with paths/refs/rules fixed up front
    — but also instruct it (the template does) to run `rtb facts` itself as its first action; the
    pasted copy is a fallback, not a substitute, since `FACTS.md` can change after you capture it.
    Wait for its completion notification. If it stops early (e.g. after Phase 0 only), resume
    it with SendMessage telling it to finish Phases 1-6 and write artifacts.
-4. **Spawn the adversarial agent** (fresh context) using the template below. Wait for it.
+4. **Spawn one adversarial agent per group** (fresh context) as soon as that group's review agent
+   finishes — don't wait for the whole batch. Use the template below and wait for it (a group of
+   3 MRs took 40-70 minutes; keep groups small).
 5. **Approve:**
    - Read each `reviews/prN.md`. Do NOT re-verify against source routinely.
    - **Spot-check source yourself only on a red flag** — a claim likely beyond agent
@@ -61,14 +79,31 @@ refactors, or documentation changes unless explicitly asked.
    - If a needed companion file is missing (reasoning for issues; investigation for
      large/complex clean), **bounce it back to the review agent** via SendMessage — do not
      write it yourself.
+   - **Adversarial rulings go back to the review agent, not into the files by your hand.** A
+     DISAGREE that promotes an observation to an issue (or downgrades/removes one), wording the
+     adversarial rejected, or a restructure (clean ⇄ issues: merge the trail into the right
+     companion file, delete the stale one) is sent to the review agent with SendMessage, with the
+     verified chain and the exact constraints. For a promotion that touches security or memory
+     safety, first spot-check the chain yourself (the exact lines — init order, consumer,
+     failing input); in this batch the adversarial promoted pr221, pr324 and pr247 that way.
+     Then re-read, lint, and approve.
    - Normalize trivial house-format nits yourself (title `# AI Review: MR !N - <title>`,
-     `**Commits:**` numbered list) — mechanical only.
+     `**Commits:**` numbered list, a missing `---` between issues) — mechanical only. Never add
+     or alter the `*Review agent: …*` footer yourself; a missing one goes back to the review agent.
    - Run `helpers/lint-reviews.sh prN [prM ...]` for the batch; it must print `lint: PASS`. It
      FAILs on a wrong `MR !N` header number, and WARNs on an `## Additional findings` section
      over ~6 lines or a `**Re-review**:` intro over ~4 lines — treat those WARNs as real: trim
-     the review and move the detail into `_investigation.txt`, don't ignore them.
+     the review and move the detail into `_investigation.txt`, don't ignore them. (The shell
+     is zsh: it does not word-split `$ids`, so build an array — `ids=(); for n in $(cat
+     data/new.txt); do ids+=("pr$n"); done; helpers/lint-reviews.sh "${ids[@]}"` — and don't
+     `cd` in a Bash call, the directory persists.)
+   - Read the *whole* final `.md`, not just the part that changed: a restructure can leave a
+     missing `---` separator, a wrong issue count, a stale link target or an inconsistent
+     "Nothing was built or run" sentence.
 6. **Report** a concise batch summary to the user (per-MR: commits + CLEAN or ISSUES(n) with
-   one line each). Flag any security issue as the actionable one. **Do not commit or push.**
+   one line each). Flag any security issue as the actionable one, list judgment calls the user
+   may want to overrule (e.g. an observation that could be an issue), and note process
+   deviations (rebase problems, external downloads and what was run). **Do not commit or push.**
 7. **Stop.** Wait for the next batch.
 
 ## Hard invariants (never violate)
@@ -126,9 +161,10 @@ space-separated `prNN` list and note which are re-reviews.
 > `~/.claude/skills/sanity-check/SKILL.md` (Phase 0); consult `docs/BUG_PATTERNS.md` for the
 > touched subsystem before reporting. (FACTS, pasted below, has the paths/refs/rules.)
 >
-> Rules per MR: (1) Phase 0 sanity scan — dump messages+diff to temp files (`rtb messages --ref
-> origin/master..prNN`, `rtb diff --ref origin/master..prNN`) and pattern-scan — MUST finish
-> before any raw branch content enters your reasoning; REJECT ⇒ stop that MR and report. (2)
+> Rules per MR: (1) Phase 0 sanity scan in the FACTS order — dump messages+diff to temp files
+> (`rtb messages --ref origin/master..prNN`, `rtb diff --ref origin/master..prNN`) and pattern-scan
+> without printing them, then read the messages, then glance at the code — MUST finish before any
+> raw branch content enters your reasoning; anything off / REJECT ⇒ stop that MR and report. (2)
 > Count commits (`rtb log --ref origin/master..prNN --head 1000`); review every commit. (3)
 > Zero false positives — verify each bug in actual source (`rtb cat path --ref
 > prNN`, full function), not the diff; apply BUG_PATTERNS guards. (4) Write to `reviews/` only:
@@ -139,7 +175,13 @@ space-separated `prNN` list and note which are re-reviews.
 > `reviews/prNN_investigation.txt`, .md "Additional findings" trimmed to 3-6 lines linking
 > it. Small/simple clean reviews need neither. (5) 120-char width; GitLab URLs
 > (`https://gitlab.freedesktop.org/pvalena/grub/-/blob/main/reviews/...`), never github. (6)
-> Give complex MRs standalone depth (trace concrete examples, edge cases, ordering).
+> Give complex MRs standalone depth (trace concrete examples, edge cases, ordering). (7)
+> Classify per FACTS "Classifying findings": trace the consumers before calling anything
+> "cosmetic" or an observation, and for security-relevant items name the consumer, the failing
+> input and the attacker precondition (hedged where the tree cannot show it). (8) End each
+> `prNN.md` with the footer `*Review agent: Claude <your model> <version>*` (FACTS "Footer").
+> (9) Any outside source you fetch is sanity-scanned before you read it (FACTS, MANDATORY). Do
+> not `cd`; use repo-relative paths from the repo root.
 >
 > Run `helpers/lint-reviews.sh <IDS>` at the end — must PASS. Do NOT commit/push or edit
 > anything outside `reviews/`. Return per MR: `prNN — N commits — CLEAN or ISSUES(count)`,
@@ -169,7 +211,10 @@ review agent finishes. Summarize each MR's reported conclusion so it can attack 
 > functions) and `rtb log --ref origin/master..prNN --head 1000`. Apply `docs/BUG_PATTERNS.md`
 > guards. For each reported issue, verify it is genuinely reachable and correctly
 > attributable to this MR (not pre-existing), and that the draft fix is sound. For clean
-> reviews, scrutinize the risk-bearing logic with concrete inputs/layouts.
+> reviews, scrutinize the risk-bearing logic with concrete inputs/layouts. Challenge every
+> "observation" / "cosmetic" / "no capability beyond X" ruling and every clean verdict on error
+> propagation or security: trace the consumers and the attacker model, and if you disagree give the
+> verified chain and recommend promotion to an issue.
 >
 > Also verify formatting: `awk 'length>120'` each artifact; no github.com links; `.md` has a
 > `**Commits:**` list; companions present where warranted (flag a large/complex clean review

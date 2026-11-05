@@ -137,10 +137,11 @@ while :; do
     # Let's handle git as well (not tested)
 
     run "git add reviews/*.(md|txt)"
+    run "git add data/*.txt"
 
     R="$(reviews)"
     [[ -n "$R" && "$R" != ' ' ]]
-    run "git commit -am 'Add review(s): $R'"
+    run "git commit -m 'Add review(s): $R'"
 
     git show --stat -p
     con "Push the reviews to git"

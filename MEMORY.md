@@ -1,6 +1,6 @@
 # Repository Memory - Current State
 
-**Last updated**: 2026-10-22
+**Last updated**: 2026-10-27
 
 Quick reference for working in this repository. See `CLAUDE.md` for repository overview
 and `docs/REVIEW_PROCESS.md` for detailed procedures.
@@ -19,9 +19,9 @@ and `docs/REVIEW_PROCESS.md` for detailed procedures.
 <!-- recount: ls reviews/*.md | wc -l -->
 <!-- recount: ls reviews/*_reasoning.txt | wc -l -->
 <!-- recount: ls reviews/*_investigation.txt | wc -l -->
-- Complete reviews: 221 (.md files)
-- Reasoning files: 54 (_reasoning.txt, only for reviews with issues)
-- Investigation files: 27 (_investigation.txt, only for large/complex clean reviews)
+- Complete reviews: 238 (.md files)
+- Reasoning files: 65 (_reasoning.txt, only for reviews with issues)
+- Investigation files: 31 (_investigation.txt, only for large/complex clean reviews)
 
 ---
 
@@ -105,8 +105,9 @@ detailed repo write-up in `docs/REVIEW_PROCESS.md` and the agent-facing paths/re
 
 Full procedure (fresh commit list, dropped-commit handling, verify-current-behavior, the
 ≤4-line Re-review intro, and the became-clean artifact rules) lives in the global review skill
-(`~/.claude/skills/review/SKILL.md` "Re-reviewing Updated MRs", v3.20.0+) and the agent brief
-`FACTS.md` — not duplicated here. Project gotcha worth remembering: **start from the CURRENT
+(`~/.claude/skills/review/SKILL.md` "Re-reviewing Updated MRs", v3.20.0+; v3.21.0 adds the
+consumer-trace rule) and the agent brief `FACTS.md` — not duplicated here. Project gotcha worth
+remembering: **start from the CURRENT
 commit list** (`rtb log --ref origin/master..prNN --head 1000`), never the prior round's — a
 rework can drop a commit outright (pr307 went 4→3 commits between rounds), and a dropped commit
 is as reportable as a new one.
@@ -123,8 +124,10 @@ and the fresh-context split are fixed; the models are interchangeable.
 
 ### Reviewing MRs via Agent Batches
 
-Split large `data/new.txt` queues by complexity (large/complex MRs standalone; small/medium batched
-3-6 per Agent call), and run the **mandatory post-agent audit** before reporting — the authoritative
+Split large `data/new.txt` queues by complexity (large/complex MRs standalone; **3-4 MRs per agent**,
+5+ only when each is a few lines; one adversarial per group; rolling waves of ~8-9 agents — the
+21-MR batch of 2026-10 ran as 12 review agents; sizing and the agent-id table are in `HANDOVER.md`
+steps 3-4), and run the **mandatory post-agent audit** before reporting — the authoritative
 checklist is the global review skill (v3.11.0+). Known agent gaps it guards against: missing
 investigation files for complex clean reviews, and wrong repo URLs in "For more details" links
 (GitLab, not GitHub: `https://gitlab.freedesktop.org/pvalena/grub/-/blob/main/reviews/FILE`). The
@@ -181,7 +184,13 @@ with per-class signature + false-positive guard + "Seen in" list — not duplica
 lessons that aren't a bug class live in the global review skill / `FACTS.md`: verify the commit count
 before finalizing (pr78); in the double-check, re-read the full path even after the known issues are
 confirmed fixed (pr156); re-review from the CURRENT commit list, treating a dropped commit as
-reportable (pr307). The full per-finding analysis is in `reviews/*_reasoning.txt`. When a new review
+reportable (pr307); check a branch is rebased before reviewing (pr218: two-dot diff 39,344 lines vs 245
+three-dot — review `origin/master...prNN`); a first-round "cosmetic/observation" ruling must trace its
+consumers — the adversarial promoted pr221 (stale errno consumed by `return grub_errno`), pr324 (`far == 0`
+exempt branch) and pr247 (security: preset `check_signatures` from an EFI variable) (all in `FACTS.md`
+"Classifying findings"). Agent scratch access (`/tmp`, downloads, `patch`/compile) is allowed only when
+required to finish a review — CI does the builds; the rule is in `FACTS.md` and `HANDOVER.md`. The full
+per-finding analysis is in `reviews/*_reasoning.txt`. When a new review
 surfaces a recurring pattern, append it to `docs/BUG_PATTERNS.md` (see its "Maintenance" section).
 
 ---
