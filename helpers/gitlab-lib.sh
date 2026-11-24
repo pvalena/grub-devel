@@ -107,6 +107,4 @@ deb
 [[ "${REMOTE:-origin/master}" \
 == "$(grep '^SRC_grub_REF=' ../.rtbrc | cut -d'=' -f2-)" ]] || fail "REMOTE var and .rtbrc config entry do not match"
 
-[[ "$DEB" == '-d' ]] && { set +x; } &>/dev/null
-
-# TODO: handle exit F correctly here
+[[ "$DEB" == '-d' ]] && { set +x; } &>/dev/null ||:

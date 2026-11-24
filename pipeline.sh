@@ -72,18 +72,19 @@ remote () {
 ## OPTS
 [[ "${1}" == '-b' ]] && { B="${2}"; shift 2||:; } || B=
 [[ "${1}" == '-c' ]] && { CON="${1}"; shift||:; } || CON=
-[[ "${1}" == '-d' ]] && { DEBUG="echo "; set -x; shift||:; } || DEBUG=
+[[ "${1}" == '-d' ]] && { D="${1}"; set -x; shift||:; } || DEBUG=
+[[ "${1}" == '-d' ]] && { DEBUG="echo "; shift||:; } || DEBUG=
 [[ "${1}" == '-l' ]] && { LOP="${1}"; shift||:; } || LOP=
 [[ "${1}" == '-n' ]] && { DRY="${1}"; shift||:; } || DRY=
 [[ "${1}" == '-s' ]] && { SKI="${1}"; shift||:; } || SKI=
-[[ "${1}" == '-v' || -n "${DRY}${DEBUG}" ]] && { V='set -x; '; } || V=
+[[ "${1}" == '-v' || -n "${DRY}${D}" ]] && { V='set -x; '; } || V=
 [[ "${1}" == '-v' ]] && { shift||:; }
 [[ "${1}" == '-w' ]] && { W="$2"; shift 2||:; } || W=
 
 [[ -z "${1}" ]]
 
 # Defaults
-[[ -n "${V}" ]] && { PRE="$V"; V="-v"; } || PRE=
+[[ -n "${V}" ]] && { PRE="${V}"; V="-v"; } || PRE=
 [[ -n "${W}" ]] || W='1h'
 
 ## INIT
@@ -92,6 +93,8 @@ cd "$(dirname "$0")"
 [[ -n "${B}" && "$B" != 'master' ]] && {
     export BRANCH="$B"
     export REMOTE="$(remote)"
+
+    PRE="${PRE}export BRANCH='${BRANCH}'; export REMOTE='${REMOTE}'; "
 }
 # sanity/consistency checks
 [[ -r .rtbrc ]] && {
@@ -149,10 +152,10 @@ while :; do
     } || CON=
 
     con "Is the AI review done"
-    run "./submit-review.sh -n ${V}"
+    run "./submit-review.sh ${D} -n ${V}"
 
     con "Really submit the reviews"
-    run "./submit-review.sh ${V}"
+    run "./submit-review.sh ${D} ${V}"
 
 
     # Let's handle git as well
