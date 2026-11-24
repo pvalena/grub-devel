@@ -1,7 +1,10 @@
 #!/usr/bin/env zsh
+#
+# This checks for the old branches;
+# You probably want to use show.sh or view.sh instead.
+#
 
 set -e
-
 zsh -n "$0"
 
 [[ "$(basename "$PWD")" == 'grub' ]] || cd grub

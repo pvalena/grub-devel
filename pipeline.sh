@@ -11,7 +11,6 @@
 #
 
 set -e
-
 zsh -n "$0"
 
 
@@ -58,8 +57,20 @@ reviews () {
     echo
 }
 
+remote () {
+    (
+        set -e
+        cd grub
+        git checkout -q "$BRANCH" &>/dev/null
+        git rev-parse --abbrev-ref '@{u}'
+    )
+
+    return $?
+}
+
 
 ## OPTS
+[[ "${1}" == '-b' ]] && { B="${2}"; shift 2||:; } || B=
 [[ "${1}" == '-c' ]] && { CON="${1}"; shift||:; } || CON=
 [[ "${1}" == '-d' ]] && { DEBUG="echo "; set -x; shift||:; } || DEBUG=
 [[ "${1}" == '-l' ]] && { LOP="${1}"; shift||:; } || LOP=
@@ -75,11 +86,21 @@ reviews () {
 [[ -n "${V}" ]] && { PRE="$V"; V="-v"; } || PRE=
 [[ -n "${W}" ]] || W='1h'
 
-
 ## INIT
 cd "$(dirname "$0")"
-
-echo
+# the variable is used as suffix in gitlab-lib.sh
+[[ -n "${B}" && "$B" != 'master' ]] && {
+    export BRANCH="$B"
+    export REMOTE="$(remote)"
+}
+# sanity/consistency checks
+[[ -r .rtbrc ]] && {
+    [[ "${REMOTE:-origin/master}" \
+    == "$(grep '^SRC_grub_REF=' .rtbrc | cut -d'=' -f2-)" ]]
+}
+[[ -n "$BRANCH" ]] && {
+    [[ -n "$REMOTE" ]]
+}
 
 H='helpers/'
 [[ -d "${H}" ]]
@@ -134,7 +155,7 @@ while :; do
     run "./submit-review.sh ${V}"
 
 
-    # Let's handle git as well (not tested)
+    # Let's handle git as well
 
     run "git add reviews/*.(md|txt)"
     run "git add data/*.txt"

@@ -143,7 +143,7 @@ Spawn with `model: sonnet`, `subagent_type: general-purpose`. Replace `<IDS>` wi
 space-separated `prNN` list and note which are re-reviews.
 
 > You are performing GRUB2 merge-request code reviews. Repo root:
-> /home/lpcs/lpcsf-new/test/rhel/packages/grub2/grub-devel. Branches live in the `grub/`
+> ${ABSOLUTE_PATH_TO_THIS_REPO}. Branches live in the `grub/`
 > subdir — READ-ONLY. Base for each MR is `origin/master` (rebased). Read source only through
 > `rtb` (the read-only `review-toolbox` wrapper, `~/.claude/skills/review-toolbox/rtb`): use
 > `rtb log/cat/diff/grep/messages` for EVERY source read. Never invoke git directly to read code
@@ -194,7 +194,7 @@ Spawn with `model: sonnet`, `subagent_type: general-purpose`, in a FRESH context
 review agent finishes. Summarize each MR's reported conclusion so it can attack it.
 
 > You are an ADVERSARIAL reviewer independently double-checking already-written GRUB2 reviews.
-> Repo root: /home/lpcs/lpcsf-new/test/rhel/packages/grub2/grub-devel; branches in `grub/`
+> Repo root: ${ABSOLUTE_PATH_TO_THIS_REPO}; branches in `grub/`
 > (READ-ONLY); base `origin/master`. Read source only through `rtb` (the read-only
 > `review-toolbox` wrapper, `~/.claude/skills/review-toolbox/rtb`) for EVERY source read —
 > never invoke git directly in any form (`git -C grub …`, `cd grub && git show/log/diff … |

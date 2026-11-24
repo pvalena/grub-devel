@@ -1,20 +1,18 @@
 #!/usr/bin/env zsh
 
 set -xe
-
 zsh -n "$0"
 
 [[ "$(basename "$PWD")" == 'grub' ]] || cd grub
 
-gitc master
+B="${BRANCH:-master}"
+R="${REMOTE:-origin/master}"
 
-gitb | grep -E '^\s*202'| grep -vE '\-(duplicate|skip)$' \
-| while read B; do
+gitb | grep -vE '\-(duplicate|skip)$' \
+| while read z; do
 
-    [[ -n "$B" ]]
+    [[ -n "$z" ]]
 
-    gitc "$B"
-
-    giths origin/master..HEAD -p ||:
+    giths ${R}..${z} -p ||:
 
   done

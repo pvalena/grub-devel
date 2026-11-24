@@ -1,14 +1,21 @@
 #!/usr/bin/zsh
 
 set -e
-
 zsh -n "$0"
 
-[[ "$(basename "$PWD")" == 'grub' ]] || cd grub
+## INIT
+myf="$(readlink -f "$0")"
+my="$(dirname "$myf")"
+[[ -d "$my" ]]
 
-F="../data/closed.txt"
-N='../data/new.txt'
+L="${my}/gitlab-lib.sh"
+[[ -r "$L" ]]
+ . "$L"
 
+[[ -z "$1" ]]
+
+
+## MAIN
 M="$(cat "$N")" ||:
 
 [[ -n "$M" ]]
@@ -17,7 +24,7 @@ for m in `echo $M`; do
 
     [[ -n "${m}" && ${m} -ge 0 ]]
 
-    s="$(glab mr view ${m} --repo gnu-grub/grub 2>/dev/null | grep '^state:' | tr -s '\t' ' ' | cut -d' ' -f2)"
+    s="$(rglab mr view ${m} 2>/dev/null | grep '^state:' | tr -s '\t' ' ' | cut -d' ' -f2)"
 
     echo ">>> ${m}: $s"
 

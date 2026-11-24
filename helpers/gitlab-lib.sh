@@ -21,8 +21,10 @@ R='../reviews/'
 # Authorised users
 A=
 
-# glab args
-GA="--repo gnu-grub/grub"
+# glab args - the branch is named same as repo suffix :)
+# TODO: un-hardcode this
+GA="--repo gnu-grub/grub${BRANCH:+-$BRANCH}"
+
 
 ## METHODS
 srlz () {
@@ -33,20 +35,15 @@ srlz () {
 }
 
 rglab () {
-
     (
-
         deb
-
         glab `echo ${GA}` "$@"
-
     )
 }
 
 fail () {
     echo -n "FAIL($(basename "$0")): "
     echo "$@"
-
     exit 2
 }
 
@@ -59,14 +56,13 @@ deb () {
 }
 
 wip () {
-
     fail "WIP" "$@"
 }
 
 
 ## ARGS
 [[ "$1" == '-d' ]] && { DEB="$1"; shift||: } || DEB=
-[[ "$1" == '-d' ]] && { set -x; shift||: } ||:
+[[ "$1" == '-d' ]] && { set -x; DEB="$DEB$1"; shift||: } ||:
 
 [[ "$1" == '-l' ]] && {
 
@@ -95,13 +91,22 @@ wip () {
 [[ '--' == "$1" ]] && shift
 
 
-## Default dir
+## Switch to 'Default' dir
 [[ "$(basename "$PWD")" == 'grub' ]] || cd grub
 
 
 ## Sanity checks
-(
-    deb
-    [[ -d "$R" ]] || fail "$R missing"
-    [[ -r "$D" ]] || fail "$D missing"
-)
+deb
+[[ -d "$R" ]] || fail "$R missing"
+[[ -r "$D" ]] || fail "$D missing"
+
+# duplicating pipeline.sh check
+[[ -n "$BRANCH" ]] && {
+    [[ -n "$REMOTE" ]] || fail "REMOTE var not set even though BRANCH is set"
+}
+[[ "${REMOTE:-origin/master}" \
+== "$(grep '^SRC_grub_REF=' ../.rtbrc | cut -d'=' -f2-)" ]] || fail "REMOTE var and .rtbrc config entry do not match"
+
+[[ "$DEB" == '-d' ]] && { set +x; } &>/dev/null
+
+# TODO: handle exit F correctly here

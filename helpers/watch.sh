@@ -1,4 +1,8 @@
-#!/usr/bin/zsh
+#!/usr/bin/env zsh
+#
+# This is the old way which checks for open MRs directly;
+# You probably want to use watch-label.sh instead.
+#
 
 set -e
 
@@ -53,6 +57,7 @@ while [[ ${mr} -ge 0 ]]; do
 
     mr=$(($mr+1))
 
+    # TODO: use glab-lib instead
     s="$(glab mr view $mr --repo gnu-grub/grub 2>/dev/null | grep '^state:' | tr -s '\t' ' ' | cut -d' ' -f2)"
 
     [[ -z "$s" ]] && s='' || \

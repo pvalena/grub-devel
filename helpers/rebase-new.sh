@@ -5,11 +5,14 @@ zsh -n "$0"
 
 [[ "$(basename "$PWD")" == 'grub' ]] || cd grub
 
+B="${BRANCH:-master}"
+R="${REMOTE:-origin/master}"
+
 N="$(grep -E '^[0-9]*$' ../data/new.txt)"
 
 [[ -n "$N" ]]
 
-git checkout master
+git checkout "$B"
 
 echo "$N" \
   | xargs -ri zsh -c "
@@ -17,10 +20,10 @@ echo "$N" \
 
         git checkout 'pr{}' || exit 255
 
-        git rebase origin/master || {
-            echo 'ERROR: git rebase failed for pr{}' >&2
+        git rebase ${R} || {
+            echo 'ERROR: git rebase onto ${R} failed for pr{}' >&2
             git rebase --abort
         }
     "
 
-git checkout master
+git checkout "$B"

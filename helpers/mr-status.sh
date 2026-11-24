@@ -1,4 +1,8 @@
 #!/usr/bin/zsh
+#
+# This checks only open mrs (respective files + fallback);
+# You probably want to use mr-status-new.sh instead.
+#
 
 set -e
 

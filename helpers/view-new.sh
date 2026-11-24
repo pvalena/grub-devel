@@ -9,6 +9,8 @@ N='../data/new.txt'
 [[ "$(basename "$PWD")" == 'grub' ]] || cd grub
 
 N="$(cat "$N" 2>/dev/null)"
+B="${BRANCH:-master}"
+R="${REMOTE:-origin/master}"
 
 [[ -n "$N" ]]
 
@@ -16,7 +18,7 @@ for mr in `echo $N`; do
 
     echo ">> $mr"
 
-    w="origin/master..pr${mr}"
+    w="${R}..pr${mr}"
 
     git log --stat -p "$w" ||:
 
