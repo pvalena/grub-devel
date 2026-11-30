@@ -1,0 +1,192 @@
+== MR !346 - reasoning: 2 issues (after adversarial double-check) + verification trail ==
+
+ISSUE 1: insert_dir() drops parent directories for keys in different top-level directories
+--------------------------------------------------------------------------------------------
+Location: grub-core/loader/linux.c insert_dir() (commit 1 edits it; commit 4's grub_initrd_component() relies on
+it to share the directory tree), reached from grub_initrd_init() and grub_initrd_load().
+
+insert_dir() descends with `root = &cur->next`, i.e. into the sibling chain, not a child list, and compares
+the component name only. After a new top-level directory is created (inserted at the head), the search for its
+child starts at the old list and can match a same-named directory of ANY earlier path and depth, so the child
+is not emitted. Traced for the keys (scratch re-implementation /tmp/claude-batch/pr346/sim.py, same algorithm):
+ - /etc/cryptsetup-keys.d/root.key + /run/cryptsetup-keys.d/swap.key: second path emits only `run`;
+   `run/cryptsetup-keys.d` is missing.
+ - the same + /usr/lib/cryptsetup-keys.d/swap.key: emits `usr`, `usr/lib`; `usr/lib/cryptsetup-keys.d` missing.
+ - /etc/keys/a.key + /boot/keys/b.key: second path emits only `boot`; `boot/keys` missing.
+ - the documented example (two keys under /etc/cryptsetup-keys.d) only re-emits a duplicate
+   `etc/cryptsetup-keys.d` entry (contradicts the commit message "parent directories are only emitted once").
+Init and load run the same sequence, so sizes still agree; the archive simply holds a file whose parent
+directory entry is absent. Consequence: the key file presumably is not created in the initramfs, so the user
+gets the second passphrase prompt. Fail-safe, no disclosure. Kernel unpacker behaviour is not verified from the
+tree. The code is older than this MR for newc: arguments, but the MR makes it reachable with user-chosen
+paths from GRUB_INITRAMFS_KEYFILE.
+Fix: use a real child list (descend into cur->child and compare the full path), or emit every ancestor
+explicitly from grub_initrd_component().
+
+---
+
+ISSUE 2 (security-relevant): guard clears the registry but not keys already copied into the initrd
+--------------------------------------------------------------------------------------------------
+Location: grub-core/loader/linux.c grub_initrd_component() (memcpy of the key into comp->buf at `initrd`
+time) vs. grub-core/commands/crypto_cred_registry.c grub_cred_guard_open() / grub_crypto_cred_registry_clear_all().
+Consumer: the initrd image built by grub_initrd_init()/grub_initrd_load() and booted by `boot`.
+
+The guard (commit f17aeacf1) is meant to guarantee that no key is handed over once a boot-chain file came from
+an unprotected location. It only empties the registry. The key is copied out at `initrd` time:
+ - i386/x86 loaders (loader/i386/linux.c, pc/linux.c, and the other grub_initrd_load callers) load the full
+   initrd, key included, into the final memory at the `initrd` command;
+ - EFI LoadFile2 keeps the key in initrd_ctx (comp->buf) until grub_efi_initrd_load_file2() runs after boot.
+Sequence: `linux (crypto0)/vmlinuz`; `initrd (crypto0)/initrd` (key copied in); then a guarded type opened from
+unprotected storage, e.g. `acpi (hd0,1)/x.aml` (GRUB_FILE_TYPE_ACPI_TABLE, commands/acpi.c:668),
+`devicetree`, or an `insmod` from an unprotected $prefix. The guard fires and empties the registry, but the
+initrd already holds the key and `boot` ships it, although the file loaded after it is unprotected and may
+alter the boot. Whether real configs order acpi/devicetree after initrd is not verified.
+Fix: have the clear path also invalidate pending initrd data (wipe the key components and make
+grub_initrd_load()/the loader fail), or re-check the registry/a "discarded" flag at boot time.
+
+---
+
+OBSERVATIONS (not issues; detail kept here)
+-------------------------------------------
+(a) Files opened before the first key is cached are never inspected (the filter is registered lazily). An
+    attacker controlling an unprotected stub config that itself runs cryptomount could have the typed
+    passphrase injected at a path of their choosing; precondition is write access to that stub, which already
+    allows phishing via the GRUB `read` command. Not verifiable from the tree who can write the stub.
+(b) No wipe at boot/chainload: the registry (the passphrase / key-protector key, not only the master key) stays
+    in the heap; chainloader/multiboot types are missing from the guard list; grub_linux_unload frees a
+    key-bearing initrd without wiping; the registry_set() fail: path frees data_copy without zeroing;
+    grub_rescue_run() has no clear hook (it stalls under grub_is_cli_need_auth(), which TPM keys set).
+(c) Bisectability: commits 4-8 pass a NULL file to grub_verify_in_place() (see item 7a below).
+(d) .gitignore lacks /01_initramfs_keyfile; no tests added.
+
+== Verification trail (from the first pass) ==
+
+Scope: 13 files, ~1000 diff lines (two-dot and three-dot diffs identical, 1009 lines: branch is rebased).
+Phase 0: sanity-scan.sh on origin/master..pr346 - no injection/Unicode/payload/network/credential hits; only
+"Build/CI files changed" (Makefile.util.def, grub-core/Makefile.core.def), both expected for a new module and a
+new grub-mkconfig script. Commit messages and diff match the stated purpose.
+
+Files read (all via rtb, ref pr346 unless noted):
+- grub-core/commands/crypto_cred_registry.c (new, full)
+- include/grub/crypto_cred_registry.h, include/grub/file.h, grub-core/kern/file.c (grub_file_open filter loop)
+- grub-core/disk/cryptodisk.c (grub_cryptodisk_scan_device_real in full, erasesecrets, MOD_INIT/FINI)
+- grub-core/loader/linux.c (whole file), grub-core/loader/efi/linux.c (initrd/LoadFile2 path)
+- grub-core/normal/menu.c (run_menu), main.c (grub_cmdline_run, grub_enter_normal_mode), menu_entry.c
+- grub-core/disk/diskfilter.c (cryptocheck), grub-core/commands/search.c (precedent for the same check)
+- grub-core/kern/verifiers.c at 1b27e5757 and pr346, grub-core/kern/rescue_reader.c, kern/main.c, kern/err.c
+- util/grub.d/01_initramfs_keyfile.in, util/grub-mkconfig.in, util/grub-probe.c, docs/grub.texi hunks
+
+1. crypto_cred_registry.c
+- grub_crypto_cred_registry_set(): FOR_LIST_ELEMENTS leaves entry == NULL when nothing matches (loop variable is
+  assigned the terminating NULL), so "create" path is taken correctly. All allocations (data_copy, sources_copy
+  and its strdup'd members, id_copy, entry) happen before the list is touched; every failure goes to fail:, which
+  frees data_copy and the partly filled sources_copy (calloc'd, so NULL-terminated at any point) and preserves
+  the error with push/pop. After grub_list_push nothing can fail. id_copy is freed if the zalloc of entry fails.
+- sources bound: command passes path[9] with path[argc-1] = NULL and argc-1 <= 8; the counting loop reads
+  sources[1..8] at most, so index 8 is the last read; a 9th path gives num == 9 and the error. OK.
+- Replacing data wipes the old buffer before free (grub_memset is out of line in kern/misc.c, not elided).
+- clear_all(): FOR_LIST_ELEMENTS_SAFE saves next before grub_list_remove; entry free wipes data, frees id and
+  every sources[i] then the array. is_tpm_backed is sticky via |=; -1 leaves it alone (initramfs_keyfile path).
+- grub_uuidcasecmp is a static inline in include/grub/misc.h, so crypto_cred_registry.mod has no dependency on
+  cryptodisk.mod and there is no module dependency cycle (cryptodisk -> registry only). dev->uuid is the same
+  string grub-probe --target=cryptodisk_uuid prints (dashes are ignored by grub_uuidcasecmp).
+- GRUB_MOD_INIT sets the module persistent: normal/linux/cryptodisk depend on it, but `rmmod linux` would drop
+  the reference and let the module go while the filter pointer is still registered; persistence prevents that.
+  GRUB_MOD_FINI is therefore unreachable (fine).
+
+2. Credential guard filter (file.h enum, file.c loop)
+- GRUB_FILE_FILTER_CRED_GUARD = 0 shifts VERIFY to 1. Only users of the ids: the register/unregister calls, the
+  compression range in io/offset.c (uses _FIRST/_LAST symbolic names), and the array bound. No hard-coded index.
+  A comment in kern/verifiers.c still says "GRUB_FILE_FILTER_VERIFY = 0" (stale, harmless).
+- grub_file_open resets grub_errno before the loop; the guard returns io unchanged, so the loop does not treat it
+  as a replaced file. The guard resets grub_errno after grub_command_find()/cryptocheck leave an error behind
+  (grub_command_find sets GRUB_ERR_UNKNOWN_COMMAND when cryptocheck is missing). Only done in the branch that
+  also clears the registry, and the non-clearing branches return with grub_errno clean (cryptocheck returned
+  GRUB_ERR_NONE or the disk is a cryptodisk).
+- is_disk_unprotected() is the same logic as is_unencrypted_disk() in commands/search.c (args[] array is
+  writable: cryptocheck NUL-patches args[0]'s trailing ')'). cryptocheck only does grub_disk_open/close, so there
+  is no re-entry into grub_file_open from inside the filter.
+- Types: guard list covers the boot chain for the only consumer (loader/linux.c): kernel, initrd, modules(+list),
+  config, loadenv, font, theme, ACPI, DT. Files from memdisk/procfs are skipped; device without disk (network)
+  is treated as unprotected. Loopback/other disk devices are "unprotected" - drops the key, the safe direction.
+- Ordering: filter is registered only when an entry has data, i.e. after a cryptomount; files opened before the
+  first unlock (e.g. grub.cfg from the ESP) are not inspected - inherent to the lazy registration and described
+  in the commit message ("once a key is actually cached").
+
+3. cryptodisk.c hook
+- Hook sits at cleanup:, reached from success paths only with dev != NULL (error paths set dev = NULL first).
+  key_data is the passphrase / key-protector key / key-file content, copied by the registry before the askpass
+  buffer is zeroed. is_tpmkey is set in the key-protector success branch only. Not compiled for GRUB_UTIL
+  (hooks, include and variable all under #ifndef GRUB_UTIL; grub-emu builds modules without GRUB_UTIL).
+- erasesecrets() is EFI-only code (#ifdef GRUB_MACHINE_EFI at the definition); the added clear_all() call is
+  inside it. It is called from `exit` and cryptodisk MOD_FINI.
+- A second cryptomount of an already-open disk returns early at the top and does not re-record the key; after a
+  clear the key is not re-cached. Fails safe (second prompt).
+
+4. loader/linux.c
+- Counting pass (before file opens) and injection pass (after) both walk the live registry. The guard can only
+  shrink the registry between them (files opened in between may call clear_all), never grow it, so the slot
+  count argc + num is an upper bound: components[nfiles] is always inside the calloc'd array.
+- grub_initrd_component(): slot index == nfiles (not yet counted). Failure paths free newc_name and buf of this
+  slot exactly once, NULL them, then grub_initrd_close() frees the nfiles earlier slots and the array
+  (components = 0, so a second close by the caller, e.g. efi/linux.c's `fail:`, is a no-op). root is freed by
+  the caller. grub_error_push/pop keeps the original error across the close. Overflow label sets the error
+  before falling into fail:. calloc zeroes buf/file, so the insert_dir-failure path sees buf == NULL.
+- Size accounting mirrors the newc: branch (align, header+name, dir_size, then content). Load pass uses the
+  same component order and the same insert_dir sequence, so init and load sizes agree. A non-newc argument
+  after newc ones frees root in both passes; injected slots start a fresh root only in that case.
+- grub_initrd_load: buf path memcpy's cursize bytes (== comp.size), skips grub_verify_in_place for file == NULL
+  (verifier would reject NULL file). Consequence: injected keys are not measured/verified - intended.
+  fail: wipes the whole target region, which now includes any key copy.
+- mode: 0100777 is set only where newc_name is allocated (the only case mode is read); key files 0100400.
+- insert_dir OOM fix (commit 1): previously `return 0` made grub_initrd_init treat OOM as success.
+- Other users of grub_initrd_init/load/close (arm, i386, i386/pc, xen, ia64, mips, powerpc, sparc64, efi) only use
+  the API; none touches components[] directly.
+- Key copy lifetime in the EFI LoadFile2 path: kept in initrd_ctx until the stub calls load_file2, then
+  grub_initrd_close() wipes it. Not wiped if the kernel is never started and the loader is unloaded without the
+  ctx being closed - not checked beyond efi/linux.c lines 395-520.
+
+5. Menu / shell hooks
+- run_menu: countdown/hidden loop - hotkey and interrupt key clear (TPM-only variant); interactive loop - any
+  key but Enter/CR clears before the switch, which includes Right/Ctrl-F (boot current entry), hotkeys, nav
+  keys, 'e' and 'c'. 'c'/'e' additionally clear everything via grub_cmdline_run()/grub_menu_entry_run(),
+  after the authentication check, so a failed login does not discard keys (and does not give a shell either).
+- Rescue mode: grub_rescue_run() is not hooked, but it stalls when grub_is_cli_need_auth(); the key-protector
+  branch calls grub_cli_set_auth_needed(), so a TPM-released key and rescue shell do not coexist without auth.
+  Passphrase-typed keys are user-supplied and not part of the threat model of these hooks.
+- Enter exception: Enter boots the selected entry; if the user moved the selection first, the Down key already
+  cleared the keys.
+
+6. grub-mkconfig script
+- Quoting traced: sed "s/'/'\\\\''/g" inside "$(...)" yields s/'/'\\''/g, i.e. '\'' - /a'b -> '/a'\''b'.
+  set -f / set -- ${VAR} / set +f splits on whitespace without globbing. >8 paths, relative path: warn + exit 0
+  (script does not abort mkconfig). No /boot crypto device -> grub-probe prints nothing -> no output.
+- pkgdatadir/grub_probe/grub_warn/gettext come from grub-mkconfig(.in/_lib.in) as in 00_header.
+- .gitignore lists each generated script (/00_header, /10_*, ...); /01_initramfs_keyfile is not listed, so a
+  built tree shows an untracked file (hygiene).
+
+7. Observations kept out of the issue list (item b became Issue 1 after the double-check)
+a) Bisectability: after 1b27e5757 (loader/linux: inject keys) grub_initrd_load() calls grub_verify_in_place()
+   with file == NULL for the injected slot; at that revision grub_verify_in_place() starts with
+   `if (io == NULL) return grub_error (GRUB_ERR_BAD_ARGUMENT, ...)`, and the call is unconditional (no
+   verifier needed). So with a cached key and initramfs_keyfile paths, `initrd` fails at commits 4-8 of the
+   series; commit 9 (4bd600a77) adds the `file == NULL` skip. Final tree is fine. Fold into the loader commit.
+b) insert_dir() (unchanged code, relied on by the new injection) walks `root = &cur->next`, i.e. the sibling
+   list, not a child list, and matches on the component name only. Simulated (scratch Python re-implementation,
+   /tmp/claude-batch/pr346/sim.py) for two key paths:
+   - /etc/cryptsetup-keys.d/cr_root.key + /etc/cryptsetup-keys.d/cr_swap.key (the documented example): the
+     second path re-emits `etc/cryptsetup-keys.d`; duplicate directory entry. Presumably harmless for the
+     kernel unpacker (EEXIST on mkdir), not verified against kernel source. Contradicts the commit message
+     "parent directories are only emitted once".
+   - /etc/keys/a.key + /boot/keys/b.key: for the second path `keys` is matched in the list after `boot`,
+     so `boot/keys` is never emitted; the file entry boot/keys/b.key then has no parent in the archive and
+     would presumably not be extracted (kernel behaviour not verified). Result: that key is missing in the
+     initramfs, second prompt (fail-safe, no disclosure). Trigger needs equal directory names under
+     different parents. Pre-existing for newc: arguments.
+c) Hardening scope: guard/clear hooks treat only the types listed above; chainloader/multiboot/BSD/XNU
+   loaders never read the registry, so no gap for them.
+d) Docs: menu lists initramfs_keyfile before insmod (alphabetical) but the @node sits after insmod; whether
+   makeinfo warns about the order was not verified (not run).
+e) Style: prototype/definition lines > 80 columns, `__attribute__ ((unused))` on `type`, which is used;
+   header copyright year 2025 vs 2026 in the .c; no test added.
+

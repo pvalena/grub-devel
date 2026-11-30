@@ -1,0 +1,100 @@
+MR !343 - ieee1275 RAID member boot-device + PReP peer install (2 commits: a0b5d49f7, 172f85bc4)
+Sources read (branch pr343): grub-core/osdep/unix/platform.c (whole new region, get_ofpathname,
+add_multiple_nvme_bootdevices, grub_install_register_ieee1275), util/grub-install.c (lines 700-800, 1850-2040),
+include/grub/util/install.h, include/grub/emu/getroot.h.
+
+Phase 0: sanity-scan.sh over origin/master..pr343 printed no matches; messages and diff match the stated purpose.
+
+== Issue 1: raid_parent_disk() strips the 'p' of disk names ending in 'p' (platform.c) ==
+
+Discovery:
+raid_parent_disk() removes trailing digits, then "if (end > partname && *end == 'p') end--;" for the NVMe
+separator. The p-strip is not conditioned on what precedes it.
+
+Source trace:
+  1. partname "sdp1": /sys/block/sdp1 does not exist (partitions have no /sys/block entry), whole_disk=0.
+  2. Digit loop moves end from '1' to 'p'.
+  3. *end == 'p' and end > partname, so end moves to 'd'.
+  4. end != last char, so strndup(partname, end - partname + 1) = "sd".
+  Compare "nvme4n1p5": digits stripped to 'p', p stripped, result "nvme4n1" (correct). "sda10" -> "sda" (correct).
+Consumers:
+  - grub_install_raid_prep_peers() non-DM branch: devnode = "sd"; opendir("/sys/block/sd") fails -> frees and
+    returns NULL; grub-install.c treats NULL as "no peers" with no message.
+  - add_multiple_raid_bootdevices() md and peer loops: member "sdp2" -> "sd" -> nvram_ofpath_for_disk("sd") ->
+    get_ofpathname("sd") (never NULL, see below) -> ofpathname fails -> empty/unusable output; strtok_r yields no
+    token, so the member is skipped silently.
+  - Whole disk "sdp" is fine (the /sys/block check returns NULL first); only partition names are affected.
+Names ending in 'p': sdp, sdap..sdzp, vdp, xvdp, hdp; the 16th+ disk on one host.
+
+Consequence:
+RAID1 /boot PReP on /dev/sdp1 (peer sdq1): no peer PReP is written, no warning; boot-device lacks the sdp member
+paths. The firmware can only boot from the disk grub-install was run on, which is the situation the MR removes.
+
+Fix assessment:
+Strip the 'p' only if it is preceded by a digit: nvme4n1p, mmcblk0p, md127p all have a digit before 'p'; sdp has
+'d'. Does not affect the whole-disk early return or the sdaN cases.
+
+== Issue 1 addendum: two-letter disk names (wrong-disk case) ==
+
+Source trace (platform.c on pr343):
+  - raid_parent_disk (line 383): "sdap1" -> digits stripped, end at the second 'p'; the 'p' strip moves end to
+    'a' of "sda"; result "sda" (a real disk). Likewise sdbp1 -> sdb, vdap1 -> vda.
+  - Member loop (line 771) and peer loops (lines 942, 1091, 1302, 1431) call raid_parent_disk(sep->d_name) on md
+    slave names, so slave sdap2 resolves to disk sda, and nvram_ofpath_for_disk("sda") returns sda's OF path.
+  - grub_install_raid_prep_peers (line 1345-1349): devnode = raid_parent_disk("sdap1") = "sda";
+    part_suffix = xstrdup (partnode + strlen (devnode)) = "p1"; sibling scan runs on /sys/block/sda, so holders and
+    peers are those of sda; peer path = "/dev/" + peer + "p1".
+  - Not confirmed: the coordinator's variant where grub_install_register_ieee1275 passes the partition. In the
+    source the caller passes grub_util_get_os_disk (install_device) (grub-install.c ~2031), i.e. the whole disk
+    "sdap"; raid_parent_disk("sdap", line 843) finds /sys/block/sdap and returns NULL, so devnode stays "sdap".
+    The wrong-disk effect is in the member/peer loops and in grub_install_raid_prep_peers.
+  - is_prep_partition()/is_prep_empty() (grub-install.c 725, 762) gate write_to_disk, so a wrong peer is written
+    only if it is an empty PReP-typed partition.
+
+== Issue 2: dead NULL guards on get_ofpathname() (platform.c) ==
+
+Discovery:
+get_ofpathname (lines 36-83) ends in "return ret;" after NUL-terminating the output; the only other exit is
+grub_util_error in the fail label (exec_pipe returned 0 or fdopen failed). No path returns NULL.
+
+Source trace:
+  - nvram_ofpath_for_disk (lines 690-696): "if (!ns_ofpath) return NULL;" then xasprintf ("%s:1", ns_ofpath).
+    With ns_ofpath == "" this is ":1".
+  - add_multiple_raid_bootdevices: the token ":1" is not a duplicate, fits the buffer and is appended after the
+    own paths; the result is passed to nvsetenv by grub_install_register_ieee1275.
+  - add_multiple_fc_bootdevices (line 616): "if (!ofpath) continue;" never skips; "" is added to seen[] and
+    appended (a trailing space after a good path).
+Consequence:
+boot-device = "<good-path> :1" when ofpathname fails silently for an NVMe disk. Whether ofpathname does so is
+not verifiable from the tree (it is an external tool).
+Fix assessment:
+Test "!*ns_ofpath" / "!*ofpath" in addition to NULL.
+
+== Observation: whole-disk md members ==
+raid_parent_disk returns NULL for whole-disk names (/sys/block/<name> exists); at lines 771-773 and 951/1100 etc.
+"if (!member_disk) continue;" drops them, so an array on bare sdb contributes no OF path or peer.
+
+== Checked, no issue ==
+- Buffer handling in add_multiple_raid_bootdevices/add_multiple_fc_bootdevices: each append is guarded by
+  (ptr - base) + strlen + 2 > BOOTDEV_BUFFER (1000) and seen_count < BOOTDEV_MAX_PATHS (5); the initial own-path
+  loop is unguarded but its input is the FC list (already <1000 bytes) or one path, tokenised in place, so it
+  cannot exceed the buffer.
+- Early exits inside the nested sysfs loops close slaves_dp/holders_dp/dev_dp and free the token buffer before
+  goto done; done frees parent_dm/parent_disk/seen_disks. devnode aliases parent_dm/parent_disk, not freed twice.
+- grub_install_raid_prep_peers(): peer_disks and peers are capped at 5; truncation path frees remaining entries;
+  all early returns free devnode/part_suffix/dm strings. Partition number is assumed equal on peers; each peer is
+  checked with is_prep_partition() and is_prep_empty() before write_to_disk(), so no non-PReP or non-empty
+  partition is overwritten.
+- Register path: for non-RAID installs add_multiple_raid_bootdevices() returns a single path (no space) and the
+  old nvme/fibre-channel/nvme-of logic runs as before; FC multipath yields the same list through the new helper.
+- install_device is canonicalised before the peer scan, so /dev/disk/by-id symlinks resolve to sdXN/dm-N.
+- Commit 1 builds its own helpers (static functions all used); commit 2 only adds the peer function, header
+  declaration and grub-install.c block that rely on commit 1.
+
+== Observations (not issues) ==
+- grub_util_get_grub_dev() returns a malloc'd string (include/grub/emu/getroot.h:43); peer_grub_dev is
+  const char * and never freed (<= 4 small leaks, short-lived process).
+- A failed grub_device_open/write_to_disk for a peer leaves grub_errno set; the following code in main
+  (lines 2024-2040) uses grub_errmsg only after its own failing call, so no consumer was found.
+- Whitespace: tab-to-space re-indentation of untouched lines in grub_install_register_ieee1275 and the
+  grub-install.c block; the three sysfs walks (md, DM holders, plain holders) are near-duplicates.

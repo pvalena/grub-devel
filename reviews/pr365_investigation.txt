@@ -1,0 +1,37 @@
+Investigation trail: MR !365 (multiboot: handle MBI init failures + test)
+Sources read with rtb at ref pr365; no building or running.
+
+1. grub_cmd_multiboot (grub-core/loader/multiboot.c), new flow
+   - grub_loader_unset () runs the previous loader's unload, so the relocator is NULL on entry. The removed
+     grub_relocator_unload () before grub_relocator_new () therefore had nothing to release.
+     grub_relocator_unload (NULL) also returns early (grub-core/lib/relocator.c), so the old call was harmless.
+   - init_mbi (v1: multiboot_mbi.c, v2: multiboot_mbi2.c) calls free_mbi, mallocs cmdline, then returns the result of
+     grub_create_loader_cmdline (..., GRUB_VERIFY_KERNEL_CMDLINE). Before the MR the return value was dropped, so a
+     verifier rejection was ignored and the kernel was still loaded with a cmdline that may be partial.
+     Now the error goes to "fail".
+   - fail path: grub_error_save () (misc.h) copies errno and message and clears grub_errno; the file is closed if
+     still open; grub_multiboot_unload () runs free_mbi (frees cmdline, modules, elf_sections), unloads the relocator
+     (NULL-safe), sets it to NULL and drops the module ref taken by grub_dl_ref; grub_error_load () restores the
+     error; `return err`. err and grub_errno agree in all four exits (init_mbi, relocator_new via
+     err = grub_errno, load, close).
+   - Failures before this MR left the relocator and mbi state allocated and the old code returned grub_errno
+     whatever was set. Now a later "module" command gets "you need to load the kernel first" instead of using a
+     stale relocator.
+   - grub_file_close returns grub_errno. On the success path that is whatever grub_errno holds after load. The old
+     code ended with return grub_errno, so the observable result is the same. The close is moved before
+     grub_loader_set so a close error never leaves callbacks registered. file = NULL avoids a double close.
+   - free_mbi is called from unload with possibly never-initialised state when relocator_new fails: all fields are
+     statics initialised to zero/NULL, and init_mbi has already called free_mbi, so it is safe.
+
+2. grub-core/tests/multiboot_test.c
+   - The 64-byte zero buffer from the procfs entry is freed by proc.c's close. It passes the len >= 32 check in
+     both loaders and fails with GRUB_ERR_BAD_ARGUMENT "no multiboot header found", so the "no verifier" case
+     expects BAD_ARGUMENT correctly.
+   - With the verifier registered, verify_init returns SKIP_VERIFICATION, so the file open succeeds and only
+     GRUB_VERIFY_KERNEL_CMDLINE is rejected. Before the fix, init_mbi's error was dropped and BAD_ARGUMENT
+     would be returned, so the test detects a regression.
+   - check_load_error also checks grub_errno and that no loader remains set.
+   - multiboot v1 is only built on x86 and i386_xen_pvh, and the #if guards it to i386/x86_64. mips only has
+     multiboot2, so the guard matters for the mips enable line. procfs.mod is pulled in by symbol dependency
+     (grub_procfs_entries).
+   - grub_dl_load ("multiboot") does not unload afterwards. This is harmless for the functional-test run.

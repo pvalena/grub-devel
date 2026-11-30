@@ -1,0 +1,62 @@
+MR !370 - verification trail (branch pr370, base origin/master, 2 commits, 307 diff lines, 1 file)
+
+Phase 0: sanity-scan.sh over origin/master..pr370: no matches in any section. Messages and diff read afterwards;
+intent matches content. Two-dot and three-dot diffs are both 307 lines (rebased). Source read with
+rtb cat grub-core/loader/arm64/xen_boot.c --ref pr370 (whole file), plus grub-core/commands/boot.c (loader
+set/unset), grub-core/kern/efi/mm.c (allocation), grub-core/lib/cmdline.c, grub-core/kern/verifiers.c, include/grub/
+misc.h (grub_error_save/load).
+
+Ownership model after the MR
+  xen_boot_binary_load () never frees anything; it returns an error and the caller calls single_binary_unload ().
+  single_binary_unload (NULL) is a no-op. The binary is registered (module_head push / xen_hypervisor =) only after
+  load succeeded and the file closed without error.
+
+grub_cmd_xen_module exits
+  - !argc (twice, before/after --nounzip): returns before anything is allocated.
+  - xen_hypervisor == NULL: returns; nothing allocated. xen_hypervisor is now set only on a successful load and
+    cleared in all_binaries_unload (), so it replaces the old `loaded` flag exactly.
+  - grub_zalloc fails: return grub_errno (module NULL).
+  - grub_file_open fails: fail: -> file NULL, single_binary_unload (module) frees the struct only (start 0, cmdline
+    NULL because of zalloc).
+  - xen_boot_binary_load fails at page allocation, at read, at cmdline alloc, or at verification: fail: closes the file
+    with error saved/restored, frees pages (start != 0), cmdline (if allocated) and struct. Before the MR the read and
+    cmdline-alloc failures freed inside the callee and the caller then freed again (single_binary_unload on a binary
+    already freed, and grub_list_remove on a binary with prev == NULL).
+  - success: file closed (errno checked), push on list, return NONE.
+  Page counts: free uses GRUB_EFI_BYTES_TO_PAGES (size + align), identical to the allocation expression, so
+  grub_efi_drop_alloc () cannot hit its "wrong page count" fatal. Dropping the `size > 0` / `cmdline_size > 0`
+  conditions is safe: start/cmdline are zero when nothing was allocated (zalloc), and with size 0 the allocation of
+  (0 + align) bytes is still freed with the same count.
+
+grub_cmd_xen_hypervisor exits
+  - !argc: returns before grub_dl_ref (moved), so no unbalanced unref (the old code went to fail and unref'd).
+  - open or header check fails (before grub_loader_unset): fail: closes file, single_binary_unload (NULL) no-op,
+    grub_dl_unref drops this call's reference; a previously loaded hypervisor and its loader hooks stay intact. The
+    old code called all_binaries_unload () here and freed the live hypervisor while the loader was still set.
+  - after grub_loader_unset (): a previous Xen load was unloaded by xen_unload () (frees modules, hypervisor, FDT,
+    drops its dl reference, xen_hypervisor = NULL); this call holds its own reference. Later failure: fail: frees the
+    new binary and drops this call's reference; loader stays unset. Balanced.
+  - success: xen_hypervisor = binary; grub_loader_set (xen_boot, xen_unload, 0). grub_loader_set_ex only unloads if
+    grub_loader_loaded, which is 0 after unset, so no second xen_unload.
+  - old zalloc failure `return grub_errno` skipped the dl_unref and file_close (leak); now goes to fail.
+
+all_binaries_unload
+  Modules are removed from the list before being freed (list_remove moved out of single_binary_unload, which is also
+  why a not-yet-listed binary no longer hits list_remove). FOR_LIST_ELEMENTS_SAFE keeps `next`. After the loop
+  module_head is NULL (head's prev points at &module_head). xen_hypervisor freed and cleared.
+
+Verification propagation (commit 2)
+  grub_create_loader_cmdline () returns grub_verify_string (); verifiers return an error code without necessarily
+  setting grub_errno, so the callers assign grub_errno = xen_boot_binary_load (...) before testing it; both then jump
+  to fail with a non-NONE errno. The old code reset grub_errno = NONE at the end of the function, so a rejected
+  command line still loaded the binary (module pushed on the list, hypervisor registered via grub_loader_set).
+  The new path frees the binary and returns the error.
+  The hypervisor with argc == 1 has cmdline NULL / size 0; unchanged and not verified (as before).
+
+grub_error_save/load
+  Defined inline in include/grub/misc.h; used so a close failure cannot replace the original error. In fail: the
+  errno is non-NONE on every path reaching it (open failure, header failure, OOM via grub_zalloc, load error).
+
+Not checked: behaviour on real arm64 Xen boot (not built or run); pre-existing finalize_params_xen_boot () reads
+xen_hypervisor->cmdline_size before its NULL check, unreachable now since the loader is only set with a hypervisor.
+Result: no issues found.

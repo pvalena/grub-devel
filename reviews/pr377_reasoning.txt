@@ -1,0 +1,41 @@
+MR !377 reasoning (1 commit, ade04f046). Sanity scan: no flags; messages and diff match the stated purpose.
+
+What was traced (all from `rtb cat --ref pr377`):
+- grub_macho_cmds_iterate(): the new test is `cmdsize < 8 || (hdrs - cmds) + cmdsize > cmdsizeXX`. Zero cmdsize (the
+  infinite loop) and oversized steps are rejected; cmdsXX is uint8_t * in both the malloc and compressed cases, so
+  the pointer subtraction is type-correct.
+- do_load(): `vmaddr < start || vmaddr > end || vmsize > end - vmaddr` is overflow-safe. Example: start 0x1000,
+  end 0x2000, segment vmaddr 0x1800 vmsize 0xFFFFF900 (sum wraps to 0x1100, below end): rejected by the third term,
+  where the old code wrote about 4 GiB. Segments skipped by calcsize (vmsize 0, or filesize 0 with NOBSS) are
+  skipped identically in do_load, so the range covers every loaded segment.
+- For stable input the third grub_macho_size() pass returns the same values as the caller's pass (same flags
+  GRUB_MACHO_NOBSS, same cmds buffer), so on 32-bit the check equals the caller's allocation.
+
+Issue 1: xnu.c grub_cmd_xnu_kernel64() (startcode/endcode are grub_uint64_t) does `startcode &= 0x0fffffff;
+endcode &= 0x0fffffff;` after grub_macho_size64(), then grub_xnu_heap_malloc (endcode - startcode, ...) and
+grub_macho_load64 (macho, ..., (char *) loadaddr - startcode, ...). do_load() writes at ctx->offset + hdr->vmaddr
+with the unmasked vmaddr. Legitimate kernels (all vmaddr share the high bits, span below 256 MiB) give the same size
+masked or not, which is why the mismatch is invisible in normal use. Crafted example: A = {0x1000, 0x1000},
+B = {0x20002000, 0x1000}: unmasked range 0x1000..0x20003000 (B passes), masked 0x1000..0x3000 (alloc 0x2000), B is
+written about 0x20001000 bytes above loadaddr. Also if (end & mask) < (start & mask) the allocation size underflows
+(the argument of grub_xnu_heap_malloc is an int). Memory written is relocator chunk memory, not the GRUB heap.
+The 32-bit xnu_kernel path does not mask. Verifier chain (rtb cat): GRUB_FILE_TYPE_XNU_KERNEL is listed in
+kern/efi/sb.c ~146 (shim_lock verifier, checked) and in kern/lockdown.c ~43, which sets
+GRUB_VERIFY_FLAGS_DEFER_AUTH. Under Secure Boot or lockdown the file must pass verification before parsing, so the
+trigger is a signed-but-malformed or GPG-trusted file; without verifiers it is any attacker-supplied file.
+
+Issue 2: grub_macho_cmd is 8 bytes (cmd, cmdsize). grub_macho_segment32 is 56 bytes, segment64 72, thread32 has
+entry_point at offset 8 + 48 = 56, thread64 at 8 + 0x88 = 0x90. Hooks test hdr->cmd (inside the first 8 bytes) and
+then read the larger struct with no check against cmdsize. With cmds = 8 bytes (sizeofcmds 8, ncmds 1, cmd 1,
+cmdsize 8) the buffer is exactly 8 bytes, so calcsize() reads vmsize at +28 (32-bit), 20 bytes past the end. In the
+middle of the buffer the same command only misparses following commands (no over-read), so the over-read is limited
+to the tail of the buffer. The compressed case reads past uncompressedXX the same way. The over-read values are
+consumed by calcsize() (range), do_load() (fileoff/filesize/vmsize) and find_entry_point() (entry point). Writes stay
+bounded by the third-pass range as long as the adjacent heap bytes do not change between passes; not verified.
+
+Issue 2 addendum: hdr->cmdsize is read before checking that 8 bytes remain (e.g. sizeofcmds = 4): a 1-7 byte heap
+over-read; any value read from a short tail fails one of the two conditions, so it ends in the error and the value is
+never used. Fix: require cmdsizeXX - offset >= 8 before reading the header.
+
+Observation: grub_macho_size() discards the iterator return value, so a bad command after valid segments gives
+err == 0 with grub_errno set; later `return grub_errno` in grub_macho_load() reports it.

@@ -1,0 +1,39 @@
+MR !329 - CI: GNU GRUB update documentation script - 1 commit
+
+Files read (branch pr329 via rtb): .gitlab-ci/script/gnu-grub-update-doc.sh, docs/grub.texi (head),
+docs/grub-dev.texi (head). Phase 0 scan: no flags (only the new CI script listed, expected). Did not run the script.
+
+== Issue 1: errexit ignored inside the && list (line 28) ==
+
+Discovery:
+Line 28: `./bootstrap && ./configure && make --quiet` inside a `{ }` group, with `set -xeu -o pipefail` at the top.
+
+Source trace:
+Bash exempts every command of an AND/OR list except the last from errexit. Ran in /tmp:
+`bash -c 'set -e; { false && true; }; echo reached'` printed "reached". So a failing ./bootstrap or ./configure
+returns non-zero for the list but does not terminate the script (only a failing `make` does). The next block
+(`cd "$wd/$release/docs"`, `gendocs.sh`) is a plain command sequence, so it would run.
+docs/grub.texi line 5 has `@include version.texi` and docs/grub-dev.texi line 5 `@include version-dev.texi`; both are
+gitignored (.gitignore:112-113) build products, and docs/Makefile.am:4 has `info_TEXINFOS = grub.texi grub-dev.texi`,
+so they are produced by `make`, not configure.
+- bootstrap fails before gnulib is fetched: gendocs.sh is missing, the script exits 127, nothing is published.
+- bootstrap fails later, or configure fails: gendocs.sh runs without version.texi; whether it then exits non-zero
+  was not run or verified, so the script may continue toward publishing.
+
+Consequence:
+The script's stated "make sure nothing is broken" check is not enforced for bootstrap/configure, and the commit
+message guarantee depends on later steps failing by accident. A bootstrap/configure failure that still
+lets gendocs.sh produce output would publish docs from a broken tree. Impact is limited to the web docs and needs
+that specific partial-failure combination.
+
+Fix assessment:
+Separate lines make errexit apply to each command; no other behaviour changes.
+
+== Checked, no issue ==
+- stale/new/kept lists: both `find | sort` outputs use the same relative `manual/$m/...` prefix, `comm` inputs are
+  sorted in the same locale, empty arrays are guarded before `cvs remove/admin/add` (cvs without file arguments acts
+  on the whole tree), and `mapfile` over `<(... | grep)` is unaffected by grep returning 1.
+- Directory adds: `find` prints parents before children; `[ -d "$d/CVS" ] || cvs add` is skipped for known dirs.
+- `ci_paths` is non-empty when `cvs ci` runs, so `set -u` is fine; no secrets are used (only the Savannah user name
+  appears in `set -x` output).
+- `legacy` and `CVS` are pruned from both the stale and add scans, so the legacy manual is not removed.

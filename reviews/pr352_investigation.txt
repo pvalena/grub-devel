@@ -1,0 +1,61 @@
+MR !352 - verification trail (branch pr352, base origin/master, 2 commits, 216 diff lines, 2 files)
+
+Phase 0: sanity-scan.sh over origin/master..pr352: no flags. Messages and diff read afterwards: intent matches
+content. Two-dot and three-dot diffs are both 216 lines (rebased).
+
+Files read (rtb cat --ref pr352): grub-core/kern/efi/mm.c (whole relevant range 20-860), grub-core/kern/efi/efi.c
+(grub_efi_get_loaded_image, grub_efi_open_protocol), grub-core/kern/efi/init.c (grub_efi_init order),
+grub-core/kern/misc.c (grub_real_dprintf), grub-core/kern/env.c (initial_context), include/grub/misc.h
+(ALIGN_UP/DOWN), include/grub/types.h (PRIx/PRIuGRUB_*), include/grub/efi/api.h (loaded image, memory descriptor),
+include/grub/riscv64/efi/memory.h, configure.ac (mcmodel selection).
+
+1. Window computation (grub_efi_heap_bounds)
+  Called first from sort_memory_map/filter_memory_map during grub_efi_mm_init (init.c:106), cached in statics.
+  Needs only boot_services (open_protocol), no heap. Image missing -> [0, ~0): unchanged behaviour. Image size >= span
+  -> unrestricted too.
+  span = 0x80000000 - 0x100000 = 0x7ff00000. slack = (span - size) / 2.
+  Example: base 0xf4000000, size 0x400000: slack 0x3fd80000; lo = 0xb4280000; hi = 0xf4400000 + 0x3fd80000 =
+  0x134180000; hi - lo = 0x7ff00000 = span. Both page-aligned (ALIGN_UP lo, ALIGN_DOWN hi can only shrink).
+  Clamps: base <= slack -> lo = 0; end > ~0 - slack -> hi = ~0 then aligned down. Neither overflows on 64-bit.
+  Any two addresses in [lo, hi) differ by < 2GiB, i.e. within a signed 32-bit displacement.
+
+2. Sort predicate (commit 1)
+  in(d) = end(d) > lo && start(d) < hi (overlap). Selection sort: if max is in and d2 is out, keep max; if max is
+  out and d2 is in, take d2; otherwise the original largest-first rule. In-window group sorts before out-of-window.
+  Unrestricted window [0, ~0): every non-empty descriptor is "in", so ordering equals the old behaviour.
+
+3. Split (commit 2, split_descriptor_at_window)
+  Pass-through when wholly in, wholly out, or no overlap. Otherwise in-window piece [max(start,lo), min(end,hi)) is
+  written at desc, then the below piece and the above piece after it; returned pointer is the next free slot.
+  Example: [0x100000000, 0x180000000) with hi 0x134180000: in piece 0x34180 pages, above piece starting at
+  0x134180000 with 0x4be80 pages; sum 0x80000 pages = 2GiB. Region straddling both edges: three pieces (+2).
+  Below/above piece sizes are exact because start, end, lo and hi are page-aligned (BYTES_TO_PAGES_DOWN of an
+  aligned difference). in_end > in_start whenever the region overlaps, so num_pages > 0.
+  The writes use sizeof (descriptor) copies (*desc = orig) and stride desc_size; only struct fields are used by the
+  consumers, so padding bytes of larger firmware descriptors are irrelevant.
+  Filter order: split runs after the < 1MiB / max-usable-address clipping and the num_pages == 0 check, so the
+  split sees the final extent. (The pre-existing code adjusts `desc` rather than `filtered_desc` for the < 1MiB
+  case; unchanged by this MR.)
+
+4. Buffer headroom
+  Filtered descriptors are written after the raw map in the same allocation. At most +2 descriptors when regions do
+  not overlap (one straddler per edge). Second path (first call returned "too small"): map_size gets +32 descriptors
+  of headroom. First path (map fits in 0x3000): buffer is 0x6000, so room equals the map size; overflow would need
+  nearly every raw descriptor to be conventional memory and the raw map to fill 0x3000 exactly, which firmware
+  coalescing makes implausible. The commit's "headroom for many more" is exact only for the second path; noted, not
+  an issue. Overlapping (non-conformant) firmware regions could add more pieces; not examined further.
+
+5. add_memory_regions
+  Takes the tail of the first sorted descriptor; spills to the next ones (possibly out-of-window) if the first is too
+  small, so failure behaviour equals the old code. Later calls (grub_mm_add_region_fn) rebuild the map and reuse the
+  cached window.
+
+6. Build details
+  GRUB_EFI_HEAP_RELOCATION_REACH only in riscv64/efi/memory.h under __riscv_cmodel_medany; mm.c includes
+  <grub/cpu/efi/memory.h>. configure.ac selects -mcmodel=large when the compiler supports it, else medany (lines
+  1847-1856), consistent with the commit message. Format specifiers: PRIxGRUB_ADDR for grub_addr_t, PRIuGRUB_UINT64_T
+  for the uint64 page count, %p for void *. grub_dprintf before the heap exists reaches grub_env_get, which uses the
+  statically allocated initial_context (env.c:29): no allocation.
+
+Not done: no build, no run, no firmware memory map; the 2GiB PC-relative reach and the compiler macro name are not
+verified against external documentation.

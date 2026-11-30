@@ -1,0 +1,71 @@
+MR !354 - loader/emu/linux: use $root-relative kernel and initrd paths in place (1 commit, c2dfb2190)
+
+Source files read: grub-core/loader/emu/linux.c, grub-core/commands/boot.c (grub_loader_set/_ex/unset),
+grub-core/osdep/unix/hostdisk.c, grub-core/kern/emu/hostfs.c, grub-core/kern/emu/hostdisk.c
+(grub_util_biosdisk_get_osdev), grub-core/Makefile.core.def (emu sources), include/grub/emu/hostfile.h.
+
+Also read, no issue found: resolve_host_path() branch ordering and error returns, hostfs data->filename (set at
+hostfs.c:117 from the open name, used as the host path at lines 143/150), grub_util_spool_file() (mkstemp, partial
+write loop, failure cleanup), grub_util_mounted_path() (osdev NULL for non-hostdisk devices, partition node
+naming, /proc/self/mounts loop frees line/fp), grub_linux_boot() free ordering (paths used by kexec before free).
+The emu kernel always builds osdep/unix/hostdisk.c (Makefile.core.def:388), so the new helpers are linked on every
+emu target.
+
+== Issue 1: second linux command frees the kernel just resolved (linux.c) ==
+
+Discovery:
+The patch adds host_file_free (&kernel_file) / (&initrd_file) to grub_linux_unload(), and in grub_cmd_linux()
+moves resolution before grub_loader_set(). Unload hooks run when a new loader replaces an old one, so the order
+matters.
+
+Source trace:
+1. grub_cmd_linux(): host_file_free (&kernel_file); resolve_host_path (argv[0], ..., &kernel_file); grub_dl_ref;
+   builds boot_cmdline; grub_loader_set (grub_linux_boot, grub_linux_unload, 0).
+2. grub_loader_set() (commands/boot.c ~162) calls grub_loader_set_ex (grub_simple_boot_hook,
+   grub_simple_unload_hook, &simple_loader_hooks, flags) BEFORE it stores the new boot/unload pointers.
+3. grub_loader_set_ex() (boot.c ~150): "if (grub_loader_loaded && grub_loader_unload_func)
+   grub_loader_unload_func (grub_loader_context);" The context is simple_loader_hooks, whose unload is still the
+   previous grub_linux_unload.
+4. grub_linux_unload() now does host_file_free on both kernel_file and initrd_file: the kernel_file just
+   resolved in step 1 is unlinked (if spooled), freed and set to NULL.
+5. grub_linux_boot(): "if (!kernel_file.path) return grub_error (..., N_("no kernel loaded"))".
+Trace with two commands: linux /vmlinuz-A (loader not loaded, no unload; kernel_file = A);
+linux /vmlinuz-B: free A, resolve B, grub_loader_set -> unload -> B freed -> boot fails.
+Same for an initrd resolved earlier for the first kernel (also freed, which is intended there).
+For comparison, other loaders call grub_loader_unset () before loading (e.g. loader/multiboot.c:292,
+loader/i386/xen.c:644 with the comment "Call grub_loader_unset early to avoid it being called by
+grub_loader_set"). The pre-patch unload hook only did dl_unref/free of boot_cmdline, so the replace flow was safe.
+dl refcount: unset runs unload (unref) before the new ref, so the fix keeps ref/unref balanced.
+
+Consequence:
+grub-emu reports "no kernel loaded" on boot for any config that runs linux twice without booting in between:
+second menu entry after an unbooted first one, or retry after a failed kexec. Not reachable on the very first
+linux command because grub_loader_loaded is 0.
+
+Fix assessment:
+grub_loader_unset () at the top of grub_cmd_linux (after the argc check) runs the old unload hook first, frees
+both paths, and leaves the loader unset; the following resolve and grub_loader_set then work as in the first-load
+case. Side effect: if the new path cannot be resolved, the previously loaded kernel is dropped (before, it was
+kept). The existing host_file_free (&kernel_file) becomes a harmless no-op.
+
+== Observations (no concrete failing input in the current tree, or not verifiable) ==
+
+- grub_linux_boot() frees both paths even when grub_util_exec (kexec) fails, leaving the loader set with no kernel.
+- grub_util_mounted_path(): file accepted when regular and st_size equals grub_file_size(); content not compared.
+  decode_mounts_escapes() requires r[1]=='0', so \134 (backslash) is not decoded; such a mount falls back to spool.
+- Verification gap (observation, no capability gain over its precondition). Tree facts: kern/verifiers.c is
+  built for all platforms (Makefile.core.def:169); appendedsig has "enable = emu" (:1035-1044); kern/lockdown.c is
+  efi (:235) and powerpc_ieee1275 (:350) only, so no lockdown in emu.
+  * Host-path branch: resolve_host_path() calls grub_util_is_regular() before grub_file_open(), so a host-regular
+    path such as /boot/vmlinuz never reaches the verifiers (same as before the MR). The new header comment
+    ("lets verifiers see the file") is only partly true.
+  * Mounted-path branch: grub_file_open() verifies bytes GRUB reads through the raw block device, but kexec loads
+    the host path through the host filesystem. grub_util_mounted_path() accepts a candidate on S_ISREG plus
+    st_size == grub_file_size() only, so a bind/subvolume mount, page-cache vs raw-device divergence, or a swap
+    between verify and kexec can make the loaded bytes differ from the verified ones.
+  * hostfs-in-place: same re-read after verification.
+  * Spool branch: no gap, it copies the bytes GRUB read.
+  * Precondition: write access to the mounted host filesystem, i.e. effectively host root, who can already run
+    kexec directly; the kernel's kexec signature checks and lockdown are the backstop. Not an issue for that reason.
+- Spooled temporary files are removed only via unload/boot; no call on the emu exit path was found in
+  grub-core/kern/emu (grep for grub_loader_unset). Not verified at runtime.

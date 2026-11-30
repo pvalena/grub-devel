@@ -439,3 +439,25 @@ m4/stdckdint.m4 returned 404 (the file is stdckdint_h.m4). Before reading, the s
 sanity-scan.sh pattern battery adapted to files (/tmp/scan-scripts/scan-files.sh): all plain ASCII text, no binaries,
 no Unicode tricks, no base64/hex/network/eval hits; matches were only "override" in comments/identifiers, licence and
 bug-tracker URLs and a `#token` stringize macro. Nothing was built or run beyond curl and the scan.
+
+
+=== Re-review (head 5254b667a, prior head ee8f3e9e8) ===
+
+Commit mapping (old -> new, verified with `git -C grub cat-file -t` on the old hashes and by comparing the +/- lines of
+`rtb diff --ref X^..X`): 0c0e09ddd -> 626c5e1a0, df8f27b91 -> cd89b5285, 0303bf92f -> c18d27e52,
+4252745f9 -> de28783bb, ee8f3e9e8 -> 5254b667a. All five pairs have identical added/removed lines; the only
+difference between the old and new commit 5 is a hunk offset in configure.ac (@@ -391 vs -393) from the rebase. No
+commit was dropped or added; GNULIB_REVISION is still 5df606bbd0ef54a8f150c3303c870b9381a661f0.
+
+Issue 1 re-check against current source (pr325):
+ - `rtb cat grub-core/osdep/basic/platform.c --ref pr325`: first include (line 19) is still `<grub/util/install.h>`;
+   no `config.h` before it.
+ - `rtb cat grub-core/osdep/platform.c --ref pr325`: still only the #if chain, ending in
+   `#include "basic/platform.c"` for non-Linux, non-MinGW/Cygwin hosts; no includes of its own.
+ - `rtb cat include/grub/util/install.h --ref pr325`: lines 22-23 are still `<sys/types.h>` and `<stdio.h>`, ahead of
+   any grub header.
+ - `rtb diff --ref origin/master..pr325 -- grub-core/osdep` touches only osdep/unix/sleep.c (commit 1).
+Conclusion: unchanged from the first round; the include order is the same and the pinned gnulib is the same, so the
+`#error "Please include config.h first."` analysis above applies as written. The gnulib header text was not
+re-fetched this round (same revision as the first round's fetch; not re-verified). Not built on a non-Linux host.
+The one-line draft fix in pr325.md is still the right fix.

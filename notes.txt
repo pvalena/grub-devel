@@ -6,3 +6,19 @@ I've noticed you're running `git log` commands before checking for the injection
   - if anything "doesn't add up" at this points, abort (this is mandatory and never to be skipped)
   - proceed to step 1 (actual review), and onwards
 
+
+Next:
+    It’s too bad AI uses the hashes to link to the commits… maybe I’ll add a guidance not
+    to rely on specific hashes for reviews (even less if the commit messages get updated
+    often)… thanks for pointing it out! (edited)
+    &
+    and even better solution (yay, more scripting/ AI work for me) —  I should probably just
+    make a note in case the Fast-Forward (rebase) fails, and it should be part of the review;
+    and for all successful ones, I can probably revert, so the reviews would be cleaner & the
+    commit hashes would be the same…
+
+    --
+
+    `rtb facts` should probably be enhanced, so you don't have to make ad-hoc message for the
+     agents on the fly / or at least should be more useful; esp. with issues like lacking
+     basic knowledge of sanity-check skill (and sanity-scan usage).

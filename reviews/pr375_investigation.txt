@@ -1,0 +1,82 @@
+MR !375 investigation: 6 commits, 4 files (loader/efi/linux.c, loader/i386/linux.c, loader/linux.c,
+include/grub/linux.h), about 580 diff lines. Result: no issues found.
+
+Source read (branch pr375, via rtb): grub-core/loader/efi/linux.c (full), grub-core/loader/i386/linux.c (full),
+grub-core/loader/linux.c (grub_initrd_init/close), include/grub/linux.h, include/grub/file.h,
+grub-core/Makefile.core.def (module "linux"), grub-core/lib/relocator.c (grub_relocator_unload),
+grub-core/loader/arm64/xen_boot.c (header-reader user).
+
+== 1. Shared module pointer (commit 1) ==
+- grub_linux_module is defined in loader/linux.c ("common" source of module "linux" on every platform) and declared in
+  include/grub/linux.h. linux.h uses grub_dl_t without including dl.h, but it includes file.h -> fs.h, which includes
+  dl.h (fs.h line 26), so every includer compiles. Other includers (arm, pc, xen, ia64, mips, ppc, sparc64) still
+  use their own static my_mod; the extra global is unused there.
+- On x86 EFI, efi/linux.c and i386/linux.c are one module; i386/linux.c's GRUB_MOD_INIT is under
+  "#ifndef GRUB_MACHINE_EFI", so only the EFI init assigns the pointer, now shared by both. Before, the legacy
+  loader's my_mod stayed NULL on EFI, so its dl_unref could not release the EFI command's reference.
+
+== 2. EFI grub_cmd_linux flow (commits 2, 5) ==
+Final code, in order: legacy-shim early return (x86) -> argc check -> file open -> grub_loader_unset () ->
+header read -> x86 fallback or error -> allocate/read kernel into locals (addr, size) -> build cmdline into local
+args -> close file -> on error free args and pages, return err -> else publish kernel_addr/size/args and
+initrd_use_loadfile2, take the module reference, grub_loader_set.
+- Non-x86, header error: goto out with addr NULL, args NULL; file closed, err returned. lh is not read.
+- x86, header error or major_image_version < 1: short-circuit keeps lh unread on error. grub_errno is cleared, the
+  probe file is closed, a close failure is returned (grub_file_close returns grub_errno, which is NONE at that
+  point, so non-NONE means the close failed), otherwise the legacy loader runs and takes its own reference.
+- Allocation failure and short read: err set, goto out, pages freed because addr != NULL.
+- cmdline builders: *args is allocated before grub_create_loader_cmdline/grub_verify_string can fail; the caller
+  frees args on any err, so no leak. DT-bootargs path frees dt_bootargs on all paths as before.
+- Success publishes state only after everything succeeded, so a failed preparation can no longer free the pointers
+  of a still-registered or already-unloaded loader (the problem described in commit 2).
+
+== 3. EFI grub_linux_unload and module references (commits 1, 2, 4, 6) ==
+Reference sources: R_cmd = one grub_dl_ref at the end of a successful grub_cmd_linux, released by one unconditional
+grub_dl_unref in unload. R_lf2 = one reference taken when the LoadFile2 handle is installed (grub_cmd_initrd),
+released only when uninstall succeeds.
+- load, initrd, unload (uninstall ok): +1 (cmd) +1 (lf2) -1 (lf2) -1 (cmd) = 0.
+- load, initrd, unload (uninstall refused): +1 +1 -1 -> module stays referenced (needed: the firmware still holds
+  initrd_lf2 and a pointer to the callback). Handle kept. New linux: +1. New initrd: handle != NULL so it is
+  reused, no extra ref. Unload (uninstall ok): -1 -1. Balanced.
+- failed linux load: no reference was taken, none released. Legacy fallback: EFI command holds none.
+- kernel_addr is only non-NULL while a loader registered by this module exists, so the now-unconditional
+  grub_efi_free_pages in unload is only reached with a valid address; it is reset to NULL/0 afterwards.
+- initrd_lf2_handle is set only after a successful install via a local handle, so a failed install leaves no stale
+  handle (commit 6).
+
+== 4. initrd command and LoadFile2 callback (commits 4, 6) ==
+- ctx is local; on grub_initrd_init failure init closes it and "goto fail" closes again: grub_initrd_close checks
+  components != NULL and nulls it, so it is idempotent (loader/linux.c lines 305-317).
+- LoadFile2 branch: install if needed, then grub_initrd_close (&initrd_ctx); initrd_ctx = ctx; return. Ownership of
+  the files moves to initrd_ctx and the "fail" label is skipped, so no double close.
+- DT branch (non-x86): superseded initrd_start pages are freed before being replaced (previously leaked on a second
+  initrd command). ctx is closed at "fail" on success as before.
+- Callback: NULL device_path rejected before dereference; components == NULL (no initrd yet, already consumed, or
+  closed by unload) returns NOT_FOUND. The kernel's size-query then load sequence is: first call buffer == NULL ->
+  BUFFER_TOO_SMALL, second call loads and closes. A third call now gets NOT_FOUND. Before, a third call would have
+  used stale size and a NULL components array.
+- x86 dispatch: "kernel_addr == NULL -> legacy initrd" replaces "!initrd_use_loadfile2". The EFI loader is only
+  registered on x86 when version >= 1, so the two conditions agree while the EFI loader is active; kernel_addr is
+  NULL after every unload, so legacy (or no) loader selects the legacy command.
+
+== 5. i386 legacy loader (commit 3) ==
+- Everything before the new grub_loader_unset () uses locals only (argc, open, header read, magic, version, flags),
+  so an early failure leaves the registered loader and its globals alone; preparing == false skips cleanup and the
+  command reference is dropped.
+- After unset, preparing == true: any failure frees linux_cmdline and runs free_pages (), which calls
+  grub_relocator_unload (NULL-safe, relocator.c line 1527) and resets the pointers; allocate_pages already calls
+  free_pages () first, so a NULL relocator was already an accepted state.
+- Success path closes the file, registers the loader, returns early so the command reference is kept; unload
+  releases it once. Unload now also runs free_pages (), releasing the relocator that was previously held until
+  the next load.
+- Calling grub_loader_unset () while holding the new command reference cannot drop the count to zero.
+
+== 6. Header reader (commit 2) ==
+grub_arch_efi_linux_load_image_header no longer writes initrd_use_loadfile2; the value is derived in grub_cmd_linux
+from lh after a successful read. The other caller, loader/arm64/xen_boot.c:473, only checks the return value, so it
+no longer mutates EFI Linux loader state.
+
+== Observations (not issues) ==
+- EFI grub_cmd_linux calls grub_loader_unset () before the header is read, so a rejected replacement kernel (non-x86
+  header error) still drops the registered loader; unchanged from the base behaviour.
+- Not compiled; commits were not built one by one. No spec or protocol documents were fetched.

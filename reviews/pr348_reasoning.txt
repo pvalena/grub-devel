@@ -1,0 +1,102 @@
+MR !348 - reasoning and verification trail (branch pr348, base origin/master, 8 commits, 1 file grub-core/fs/xfs.c)
+
+Phase 0: sanity-scan.sh over origin/master..pr348: no flags. Messages and diff read afterwards: intent matches
+content, no unrelated changes. Sources read with rtb cat --ref pr348 (full functions).
+
+Memory model used
+  struct grub_fshelp_node = {data, ino, inode_read, inode}; allocation size grub_xfs_fshelp_size() =
+  sizeof(node) - sizeof(struct grub_xfs_inode) + inode_size. Root node is data->diropen, the last member of
+  grub_xfs_data, which grub_xfs_mount() reallocs to inode_size + sizeof(data) - sizeof(inode) + 1, so
+  node + fshelp_size is inside that allocation. Other nodes come from iterate_dir_call_hook() (fshelp_size + 1).
+
+c6244d1 free entries (grub_xfs_iterate_dir)
+  skip is read only if skip + 2 <= end, else skiplen = 0 and the entry is rejected. Reject if skiplen < 4 (cannot
+  advance past tag+length) or skiplen > end - direntry. Real free regions are >= 8 bytes. Length 0 (infinite loop)
+  and length 0xFFFF (direntry beyond the block) both end in BAD_FS with dirblock freed. end may be the tail-based
+  end for single-extent directories; the bound uses it, so a free region cannot run into the leaf area either.
+bf85154 leak: the "name runs past the end" branch now frees dirblock. The other early exits (read error,
+  hook return) already freed it; "if (!magic) continue" keeps the buffer for the next block.
+ae16094 mount: tmp = grub_realloc (data, sz); on failure goto fail still frees the original data. On success
+  data = tmp. No later use of the old pointer.
+b223686 features2: ~XFS_SB_VERSION2_BITS_SUPPORTED is a negative int; be32 conversion casts to uint32, so all
+  bits outside {0x2,0x8,0x80,0x200} are tested. The old be16 cast tested only two bytes (the high half of the
+  big-endian value on a little-endian host). Whether images exist with other features2 bits is not verified.
+2bcf5d2 extent list (XFS_INODE_FORMAT_EXT): exts = grub_xfs_inode_data(inode); bound = exts + nrec*16 against
+  node + fshelp_size. grub_mul/grub_add guard overflow of nrec*16 (nrec up to 2^64-1 with NREXT64). Max valid count
+  (inode_size - 176)/16 fits exactly. The old check used node->data (the mount data), which is a different
+  allocation for every node except the root.
+16da7f2 btree (XFS_INODE_FORMAT_BTREE)
+  grub_xfs_btree_fits (keys, nrec, recoffset, limit): requires 0 <= nrec <= recoffset and keys + 16*recoffset <=
+  limit. Lookups read keys[0..nrec-1] and pointers at index (i - 1 + recoffset), max 2*recoffset - 1, i.e. byte
+  16*recoffset: exactly the bound checked.
+  Root: recoffset from fork_offset: (fo-1)/2 -> keys + 8*(fo-1) = data_start + 8*fo - 4 <= inode end for any valid
+  fo; with fo = 255 (corrupt) it exceeds the 512-byte inode and is rejected. Without fork_offset it is the
+  inode remainder, so the bound holds by construction and only nrec <= recoffset can fail.
+  Block: recoffset = (bsize - header)/16, limit = leaf + bsize, so only nrec <= recoffset can fail. At level 0 the
+  same number bounds the extent records (16 bytes each).
+  Old check (keys + 8*nrec vs data_size end) is removed; it bounded against the wrong buffer.
+21e2d35 termination
+  level (root->level) > 16 rejected. Each read block must have level < previous. Levels strictly decrease, so at
+  most 16 iterations; `while (leaf->level)` ends at level 0. A root level of 0 in btree format is rejected (the
+  first block cannot be < 0); a valid btree root has level >= 1. Self-pointing block with level L > 0 is rejected
+  on the first read. All new error paths free leaf.
+b8b34d2 symlinks
+  INO format: size <= inode_size - (data offset in inode) else BAD_FS (size is already checked >= 0; the
+  subtraction is NOT safe, see Issue 1: log2_inode is not validated).
+  EXT format: short read now sets BAD_FS if grub_errno is clear; buffers freed. Unsupported formats (BTREE etc.)
+  now set NOT_IMPLEMENTED_YET instead of returning NULL with no error. Callers that treat NULL as failure see an
+  error; no caller relies on the silent NULL.
+
+Not verified: compiling (CI), behaviour on real XFS images.
+
+== Issue 1: inline symlink bound wraps (grub_xfs_read_symlink, commit b8b34d207) ==
+
+Chain, each link read with rtb cat --ref pr348:
+  grub_xfs_inode_size() = (grub_size_t) 1 << sblock.log2_inode (line ~445).
+  grub_xfs_sb_valid() (lines ~304-350): checks magic, log2_bsize >= 9, log2_bsize + log2_dirblk < 27, version and
+    feature bits. log2_inode, log2_inop, log2_agblk are never validated.
+  grub_xfs_inode_data(): version <= 2 -> inode + XFS_V2_INODE_SIZE (100), else inode + XFS_V3_INODE_SIZE (176);
+    `version` is the on-disk byte (offset 4) of the inode read by grub_xfs_read_inode(), which reads
+    grub_xfs_inode_size() bytes and checks only the "IN" magic.
+  New check: (grub_size_t) size > inode_size - (inode_data - (char *) &inode). The right-hand side is
+    size_t - ptrdiff_t, i.e. unsigned. 128 - 176 = 2^64 - 48 (v3, log2_inode 7); 64 - 100 (v2, log2_inode 6) and any
+    smaller size wrap likewise. A size_t compared against 2^64 - 48 is false for every size (size is >= 0 here),
+    so the check never fires.
+  Allocation: nodes are grub_xfs_fshelp_size() + 1 bytes (iterate_dir_call_hook) or data->diropen (inside the
+    data allocation), i.e. with inode size 128 the inline data at offset 176 already lies past the end.
+  grub_strndup (inode_data, size): scans up to size bytes for a NUL and copies the result: heap over-read, content
+    ends up in the symlink target string used by the caller (grub_fshelp_find_file). Whether it is echoed back in
+    an error message was not traced.
+Attribution: introduced as hardening in this MR; the old code had no bound, so the case is exempt rather than
+regressed, but the MR's stated purpose ("Reject inline symlinks larger than the space in the inode") is not met.
+Fix: validate log2_inode in grub_xfs_sb_valid() (valid XFS inode sizes are 2^8..2^11, so reject < 8) or check
+data_offset < inode_size before subtracting. Not compiled.
+
+Related, same pattern: grub_xfs_read_block() root, fork_offset == 0:
+  recoffset = (inode_size - (keys - inode)) / 16 is size_t arithmetic assigned to int. For inode_size 128 and keys at
+  180 the value is (2^64 - 52) / 16 = 2^60 - 4, which truncates to -4, so grub_xfs_btree_fits() rejects via
+  `recoffset < 0`. Safe only through the int truncation (the quotient's low 32 bits are always the two's complement
+  of a small number for any deficit below 2^35). With fork_offset != 0 recoffset is small and the limit comparison
+  `end > limit` rejects directly. Not an issue by itself; the same log2_inode check removes the fragility.
+
+== Exempt cases examined (not promoted) ==
+
+(a) Free entry with an odd or small skiplen (c6244d1e3). skiplen >= 4 and <= end - direntry is accepted, so direntry
+  can become unaligned and sit at end - 1 .. end - 4 (end is 8-aligned: dirblock + dirblk_size, or the tail). The
+  loop-top read of the 16-bit freetag then touches 1 byte at end (direntry = end - 1), and for a non-0xFFFF tag
+  `direntry->len` (offset 8) is read up to 8 bytes past end before the filename check. That check
+  (filename + len + 1 > end, with filename = direntry + 9) is true for every such direntry whatever len holds, so
+  the result is BAD_FS and the bytes read are never output. This code was not rewritten by the MR (only a free()
+  was added) and previously the skip was unbounded, so the MR narrows it to a bounded over-read of at most 8 bytes
+  of heap with no disclosure path. Observation only.
+(b) data->bsize (sblock.bsize) is never cross-checked against log2_bsize. grub_malloc(bsize) in
+  grub_xfs_read_block() then precedes the reads of leaf->magic (4 bytes), level (offset 4) and numrecs (offset 6).
+  grub_memalign rounds the request up to 16/32-byte cells (kern/mm.c: n = ((size + ALIGN - 1) >> LOG2) + 1), so for
+  bsize 1..8 those reads stay inside the allocated cell. Only bsize = 0 (zero usable bytes) reads neighbouring
+  heap, and it needs that stale memory to equal "BMAP"/"BMA3" to get past the magic check; the new
+  grub_xfs_btree_fits() then rejects (keys + 0 > leaf + 0). No attacker-controlled output, code not rewritten by
+  the MR. Observation only (a log2_bsize/bsize consistency check in grub_xfs_sb_valid() would close it).
+
+features2 (b223686): ~XFS_SB_VERSION2_BITS_SUPPORTED widens to all 32 bits, so v4 images with MOREBITS and features2
+  bits other than 0x2/0x8/0x80/0x200 (e.g. RESERVED1 0x1, RESERVED4 0x4, PARENT 0x10) are now rejected. Whether real
+  mkfs.xfs or kernels set those on v4 filesystems is not verified.

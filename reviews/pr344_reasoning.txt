@@ -1,0 +1,149 @@
+MR !344 - Optional support for GRUB modules written in Rust (8 commits, ~3000 diff lines, 35 files)
+
+Source files read (all at branch pr344, through rtb): conf/Makefile.rust, conf/gen-rust-project.py, configure.ac
+(Rust block and the earlier -mcmodel/-mrtd/-mregparm code), gentpl.py (whole file around the new helpers, rules(),
+seen_target), Makefile.am, Makefile.util.def, grub-core/Makefile.am, grub-core/Makefile.core.def, conf/Makefile.common,
+grub-core/hello_rust/{hello_rust.c,lib.rs}, grub-core/rust/grub/*.rs (all 12), grub-core/rust/README,
+include/grub/rust.h, include/grub/{dl,err,command,misc,mm_private}.h, grub-core/kern/{dl,err,command,misc}.c,
+grub-core/normal/{term,charset,dyncmd}.c, grub-core/genmod.sh.in, tests/rust_hello_test.in, tests/rust_unit_test.c,
+.gitlab-ci/script/build.sh, build-clang.sh, yml/matrix.yml, docs/grub-dev.texi (Rust parts).
+
+Phase 0: the sanity scan (injection phrases, Unicode, base64/hex, eval/exec, network, credentials) found nothing; the
+commit messages were read afterwards. The only flagged item is "Build/CI files changed", which is expected here.
+The branch is rebased (two-dot and three-dot diffs are both 3038 lines).
+
+== Issue 1: print!/println! split multi-byte UTF-8 across grub_xputs() calls (console.rs, cstr.rs) ==
+
+Discovery:
+console.rs documents `Writer` as "Buffers output and passes it to grub_xputs() in chunks".  write_str() (lines ~47-60)
+copies one byte per iteration (`bytes.split_at(1)`), and flushes whenever `CBuf::is_full()`.  CBuf<128> keeps one byte
+for the NUL, so a chunk is at most 127 bytes.  The flush point is therefore unrelated to character boundaries.
+
+Source trace:
+- cstr.rs push_bytes(): stops at `self.len + 1 >= N`; is_full(): `self.len + 1 >= N`.  With N = 128, after 127 bytes the
+  next byte triggers flush() (console.rs), which calls `xputs(self.buf.as_ptr())` and clear().
+- xputs is `grub_xputs`.  With normal.mod loaded it is grub_xputs_normal() (grub-core/normal/term.c:1078), which calls
+  grub_xnputs (str, grub_strlen (str)).  grub_xnputs() (term.c ~1004-1075) does
+  `grub_utf8_to_ucs4 (unicode_str, msg_len, str, -1, 0)` on that one call's string and prints the result.  The decoder
+  state (`count`, `code`, grub-core/normal/charset.c:228-255) is local to the call.
+- charset.c: a lead byte followed by the terminating NUL fails grub_utf8_process(): `code = '?'`, the NUL is not eaten,
+  so one '?' is emitted.  The continuation byte at the start of the next call is invalid with count == 0, so it also
+  gives '?'.  Result: one character becomes "??".
+- C counterpart: grub_vprintf() (grub-core/kern/misc.c:350) formats into one buffer (PREALLOC_SIZE 255, malloc if
+  longer) and calls grub_xputs once, so the C API has no such split.  The crate documents print!/println! as the
+  replacement and text::lossy as the way to print file names and labels; Lossy writes U+FFFD (3 bytes) with a single
+  write_str() call, which Writer then still splits byte by byte.
+- grub_xputs_dumb (kern/term.c:70, used before normal.mod) prints '?' for every byte above 0x7f anyway, so only the
+  normal terminal path is affected.
+
+Concrete example (the hello_rust command, tests/rust_hello_test.in style):
+  rust_hello <32 x a> <32 x a> <32 x a> <14 x a>é
+Each name is at most MAX_NAME_LEN (32 bytes), so no error.  hello() (lib.rs) builds "<n1>, <n2>, <n3> and <n4>" with
+mm::extend_from_slice, then println!("Hello, {}!", text::lossy(&names)) -> "{}\n" wrapper.  Offsets of the output:
+"Hello, " 0-6, n1 7-38, ", " 39-40, n2 41-72, ", " 73-74, n3 75-106, " and " 107-111, n4 112-125 (14 bytes), 'é'
+= C3 A9 at 126-127.  After offset 126 the buffer holds 127 bytes (len + 1 == 128), so the next byte (A9) causes
+flush(): call 1 ends in a lone 0xC3 (shown as '?'), call 2 starts with 0xA9 ('?').  The console shows "??" for "é".
+Neither tests/rust_hello_test.in nor tests/rust_unit_test.c prints an output line this long, which is why the tests do
+not catch it.
+
+Related, NOT fixed by the Writer change: Error::new() (err.rs) pushes msg into CBuf<256> and calls
+grub_error (code, file, "rust", line, "%s", text).  kern/err.c:55-71 formats "%s:%s:%d:" into grub_errmsg[256]
+(GRUB_MAX_ERRMSG, err.h) and then grub_vsnprintf (grub_errmsg + m, 256 - m, ...), so the real room is 256 minus the
+prefix (e.g. "grub-core/hello_rust/lib.rs:rust:1283:" is 38 bytes).  The C side therefore cuts byte-wise before the
+CBuf limit matters; a long non-ASCII message can end in a partial character, shown as a trailing '?'.  Fixing it needs
+the message limited to the remaining capacity at a char boundary.  Cosmetic, long non-ASCII messages only.
+
+Consequence:
+Silent corruption of displayed non-ASCII text in Rust modules using print!/println! for lines over 127 bytes (long
+file names, labels, paths).  No memory-safety effect: the buffer bounds are respected, and the data is only displayed.
+
+Fix assessment:
+For the console path, appending whole chars (`char::encode_utf8` into a 4 byte array, at most 4 bytes) and flushing when
+`remaining() < enc.len()` keeps every grub_xputs() call on a character boundary.  N = 128 >= 4, so after a flush the
+character always fits.  A NUL char encodes to one byte and is dropped by push_bytes() as before.  Nothing in the
+replacement can panic (no slicing or indexing).  Not compiled.
+
+== Issue 2: --enable-rust does not fail when only the target half is impossible (configure.ac) ==
+
+Discovery:
+build.sh says "--enable-rust makes configure fail instead of silently disabling Rust" and the CI commit message
+repeats it.  The configure.ac guard (lines 2863-2866) is
+  enable_rust = yes && rust_target_excuse != "" && rust_util_excuse != ""  -> AC_MSG_ERROR
+
+Source trace:
+- rust_target_excuse is set at lines 2779-2843: cross-compiled emu (2790), unsupported emu CPU (2802), no mapping for
+  the target (2821), or rustc lacking the Rust target (2843).
+- rust_util_excuse (2849-2860) depends only on rustc, rust-src, host target, !cross_compiling and objcopy, none of
+  which depends on the GRUB target.  On a native build with a working toolchain it is empty.
+- So with such a toolchain the && is false whenever the target half alone is excused.  Lines 2867-2872 then set
+  enable_rust=no (COND_RUST false) and the summary (line ~3169) prints "With Rust modules: No (<excuse>)"; configure
+  exits 0.  enable_rust_util stays yes, so the host Rust crates and rust_unit_test are still built.
+- tests/rust_hello_test.in exits 77 when grub-core/hello_rust.mod does not exist, matrix.yml runs it for the Rust
+  jobs, so the job passes.
+Concrete input: ./configure --target=powerpc --with-platform=ieee1275 --enable-rust (or any CI job whose target mapping
+breaks later, e.g. a rustc without the mapped Rust target).  Currently every CI pattern in build.sh maps to a supported
+target, so today's jobs are fine; the guard fails to protect against future regressions it claims to catch.
+
+Consequence:
+A broken or removed target mapping turns the CI Rust jobs into silent no-ops (Rust modules not built, test skipped).
+
+Fix assessment:
+Dropping the util condition makes --enable-rust mean "modules"; a host-tools-only use would then need its own option
+(the && was probably intended to allow that).  Not compiled or run.
+
+== Areas checked without findings ==
+
+Build system
+- gentpl.py: platform-independent modules (hello_rust has only `common`) go through
+  under_platform_specific_conditionals() once; `if COND_RUST` / `endif COND_RUST` nest correctly around the `_condition`
+  guards.  seen_target.add() runs after all platforms of one definition, so `first` is true for every per-platform
+  conditional of that definition and the Rust rule is emitted in each (a later duplicate definition of the same name
+  would not repeat it; no such definition exists in the tree).
+  `RUST_FIX_DEPS` uses `$@.d`, which is what rust_crate_rules() passes as `dep-info=$@.d`, and `-include` takes
+  `$(RUST_DEPFILES)`.
+- The new rust.o is linked with `$(TARGET_CC) $(TARGET_CFLAGS) $(CFLAGS_MODULE) $(TARGET_LDFLAGS) $(LDFLAGS_MODULE)`;
+  LDFLAGS_MODULE contains `-nostdlib ... -Wl,-r` (conf/Makefile.common:56), so the result is an ET_REL object.
+- genmod.sh keeps grub_mod_init/fini (`-K`) and strips .eh_frame (non-emu), which matches what the Rust flags rely on.
+  dl.c:437-440 finds init/fini by the names grub_mod_init/grub_mod_fini: these come from the C part
+  (GRUB_RUST_MODULE -> GRUB_MOD_INIT), not from Rust.
+- configure.ac: the -mcmodel=large check (line ~1847), -mrtd/-mregparm=3 (line 957, i386, not emu/efi/clang) all run
+  before the Rust block, so TARGET_CFLAGS is final when the Rust flags are derived from it.  The version parsing handles
+  "rustc 1.102.0" (numeric compare) and nightly suffixes.
+- Host tools: library libgrubrusttest.a / program rust_unit_test follow example_unit_test; GRUB_RUST_UTIL comes through
+  config-util.h; rust.h turns GRUB_RUST_MODULE into nothing for GRUB_UTIL without GRUB_RUST_UTIL.  dl.h (util/emu
+  branch) defines `mod` for GRUB_MOD_INIT, so `grub_rust_<name>_init (mod)` compiles there (mod is 0 on util/emu).
+
+FFI layout (hand-written ffi.rs against the C headers at this commit)
+- grub_err_t enumerators 0..49 match include/grub/err.h in order (counted); grub_error() takes (n, file, function,
+  line, fmt, ...) as declared; grub_errmsg is "%s:%s:%d:" + message (err.c), the test's `normalize` regex strips
+  `file:rust:line:`.
+- struct grub_command field order matches include/grub/command.h (next, prev, name, prio, func, flags, summary,
+  description, data); grub_register_command_prio() zero-allocates, so `data` is set only by Command::register.
+- memcpy/memmove/memset/memcmp are exported by the kernel (include/grub/compiler-rt.h:205 ff.; libc on emu/util).
+  GRUB_MM_ALIGN is 16 (32-bit) or 32 (64-bit) (mm_private.h:56-62), so MALLOC_ALIGN = 16 holds; larger alignments go
+  through grub_memalign().
+- i386 ABI: only integer/pointer arguments of at most 32 bits are used in the bindings; the 5-argument
+  grub_register_command_prio() is the only call with stack arguments, and "stdcall" matches -mrtd.  Variadic calls
+  (grub_error, grub_fatal) are plain "C", as GCC does for -mregparm/-mrtd.  Not verified: what rustc 1.96 does with
+  -Zregparm for variadic calls (documented in the README, not tested here).
+
+Rust code
+- Command::register/trampoline: data holds the handler fn pointer, set after registration; Drop unregisters; unload
+  path dl.c grub_dl_unload() calls mod->fini -> State::fini -> drop.  dyncmd.c refs the module on autoload and rmmod
+  unrefs first, so tests/rust_hello_test.in's rmmod/reload sequence is consistent.
+- State::init discards an Err (`.ok()`) and leaves grub_errno set: documented; insmod/dyncmd then return grub_errno to
+  the user, the module stays loaded.  Partially registered state is dropped (unregistered) on the error path.
+- mm.rs: grub_realloc is only used with new_size > 0; ZST Box never allocates; extend_from_slice/push reserve before
+  writing and set_len afterwards.
+- CBuf::push_u32 cannot underflow (`i == 0` ends the loop); is_full/len arithmetic stays below N.
+- panic.rs: info.message().as_str() is Some only for literals; grub_fatal("%s", msg) consumes one string.
+
+Observations (not issues)
+- arm64: grub-core/kern/arm64/dl.c:98 handles only R_AARCH64_LDST64_ABS_LO12_NC; the README documents the missing
+  LDST8/16/32/128 variants.  The claim that the module verifier rejects them at build time was not checked.
+- configure.ac `x86_64-*` also covers x86_64-xen (CI matrix has x86_64 efi, emu, xen; build.sh enables Rust for efi and
+  emu only); README/docs list efi and emu.
+- No lockdown-aware registration (grub_register_command_lockdown) in the Rust API; nothing in-tree needs it.
+- global.yml now pins quay.io/grub/debian-trixie-grub:2026-11-26.1; not verified that the image exists or carries rust.
+- Not verified: anything that needs rustc/ld/qemu (builds, the ~4 KB size claim, relocation types emitted by rustc
+  against the module loaders, the QEMU runs in the commit message).

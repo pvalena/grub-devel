@@ -1,0 +1,63 @@
+MR !335 - grub-install: Match EFI entries by device path (2 commits: 200771882, 483f406ff)
+
+Source files read (all at ref pr335 via rtb): grub-core/osdep/unix/platform.c, grub-core/osdep/linux/platform.c,
+grub-core/osdep/platform.c, grub-core/osdep/platform_unix.c, include/grub/util/install.h, util/grub-install.c
+(1920-2050), include/grub/efi/api.h (device path and HD node), include/grub/charset.h, grub-core/kern/disk.c
+(grub_disk_native_sectors), grub-core/partmap/gpt.c, Makefile.util.def (platform.c / platform_unix.c pairing).
+
+== Issue 1: ESP identity failure is fatal after the copy (unix/platform.c) ==
+
+Discovery:
+The new Linux branch of grub_install_efi_is_registered() begins with
+  ret = grub_install_efi_get_partition (efidir_grub_dev, &partition);
+  if (ret) return ret;
+The old function (origin/master) had no failure mode other than "cannot run efibootmgr".
+
+Source trace:
+  1. grub_install_efi_get_partition(): `if (!p || p->parent) return EINVAL;` (no partition, or nested partition);
+     partmap name other than "msdos"/"gpt" -> ret = EINVAL -> mapped to ENOTSUP; grub_disk_read failure -> EIO.
+  2. grub_install_register_efi(): `ret = grub_install_efi_is_registered (...); if (ret) return ret;`
+  3. util/grub-install.c ~1983 and ~2032: `if (ret) grub_util_error (_("efibootmgr failed to register the boot
+     entry: %s"), strerror (ret));`. grub_util_error exits. This is after grub_install_copy_file() and
+     grub_set_install_backup_ponr().
+  4. The tree still expects disk->partition == NULL here: grub_install_register_efi() computes
+     `efidir_part = efidir_grub_dev->disk->partition ? ...->number + 1 : 1;` and grub-install.c ~2023 uses
+     `efidir_grub_dev->disk->partition ? grub_partition_get_name (...) : 0`.
+  5. Old flow for those inputs: grub_install_efi_is_registered() ran plain `efibootmgr`, found nothing and the code
+     went on to `efibootmgr -c -d <disk> -p 1`. Whether that entry was correct for a whole-disk ESP is doubtful
+     (partition 1 is a guess), so failing there is defensible in itself; the regression is when and how it fails.
+
+Other parts of the partition-identity logic that were traced and found consistent: partition->number = p->number + 1
+(gpt.c part.number = i, 0-based); start/len are in 512-byte units (gpt.c shifts by sector_log) and are converted to
+native sectors with `>> (log_sector_size - GRUB_DISK_SECTOR_BITS)`; grub_disk_native_sectors() returns
+grub_partition_get_len() when disk->partition is set (it is still set at that point, restored-to-parent only after);
+GPT entry read uses (p->offset, p->index) exactly like gpt.c:170; msdos signature at 0x1b8 (4 bytes); disk->partition
+is restored on all paths after being changed.
+
+Consequence:
+For an ESP with no partition, a nested partition, an unsupported partmap or a read error, grub-install copies the
+image, passes grub_set_install_backup_ponr(), then exits non-zero with "efibootmgr failed to register the boot
+entry: Invalid argument" / "Operation not supported" / "Input/output error": install half-done, no boot entry. The
+same exit is taken when one Boot#### variable errors on read or is < 4 bytes (for_each_variable returns EIO/errno up
+the same chain); not verifiable from the tree whether firmware yields such variables.
+
+Fix assessment:
+Warning and returning 0 leaves *registered == 0, so grub_install_register_efi() proceeds to `efibootmgr -c`,
+the pre-MR flow (creation may still pick a wrong partition for a
+partitionless ESP, as before). No resource is held at that point (partition is a stack struct).
+
+== Traced and found fine (no issue) ==
+
+- read_efi_variable(): loop doubles the buffer only when used == allocated; fread short read sets EOF and ends the
+  loop; ferror path frees buffer and closes fp; fopen failure returns errno or EIO.
+- for_each_variable(): name filter length 45 = "Boot" + 4 hex + '-' + 36-char GUID; errno cleared before each
+  readdir (commit 2); dir_error only set when readdir returns NULL; path and data freed on every exit; hook contract
+  (<0 error as -errno, >0 stop) matches grub_install_efi_registration_hook (returns 1 on match).
+- load_option_matches(): size >= 6 guard; description scan bounded by `end`; path_list_length checked against
+  remaining bytes; each node checked for length >= 4 and within `end`; HD node used only if node_length >= sizeof
+  (struct) (struct is GRUB_PACKED so unaligned reads are safe); file path compare needs the NUL terminator inside
+  the node; path16 buffer size is (len * GRUB_MAX_UTF16_PER_UTF8 + 1) UTF-16 units; END_THIS resets hd/file_seen.
+- Build: linux/platform.c (via osdep/platform.c) and unix/platform.c (via platform_unix.c) are always listed
+  together in Makefile.util.def, so the cross-file call links. Windows/basic variants never reference the new code
+  (guarded by __linux__ in unix/platform.c).
+- Not verified: compilation, behavior on real firmware or efivarfs.

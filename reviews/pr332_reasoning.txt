@@ -1,0 +1,95 @@
+MR !332 - cryptodisk: firmware provided secret support (efisecret) - 2 commits
+
+Files read (branch pr332 via rtb): grub-core/disk/cryptodisk.c (options, scan_device_real 1090-1330,
+__grub_cmd_cryptomount 1445-1700), grub-core/disk/efi/efisecret.c, include/grub/cryptodisk.h,
+include/grub/efi/api.h, grub-core/Makefile.core.def. Phase 0 scan: no flags (only Makefile.core.def listed as a
+build file, expected). Did not build or run anything.
+
+== Issue 1: put() zeroes through cargs.key_data (cryptodisk.c / efisecret.c) ==
+
+Discovery:
+efisecret.c:38 derives the entry from *ptr (ptr minus offsetof(data)) and line 41 memsets e->len bytes. All six
+se->put() calls in __grub_cmd_cryptomount pass &cargs.key_data, the same field that the unlock code reuses.
+
+Source trace:
+1. cryptodisk.c:1568-1585: after se->get(), key_data = secret pointer, key_len = strlen.
+2. Protector path: -s is not excluded together with -P (the rejections at ~1466-1472 only cover -p/-k with -P).
+   scan_device_real (1140-1180): for each protector, `cargs->key_data = cargs->key_cache[i].key` (line 1173); on
+   failure key_data = NULL (1180). On success `goto cleanup` leaves key_data on the cache key.
+   grub_cryptodisk_clear_key_cache() (1432-1446) memsets and frees each cache key and the cache. put() runs after it
+   (e.g. line 1694) with the freed pointer.
+3. Empty secret: find() accepts e->len == 21, data[0] == 0 (see Issue 3), key_len = 0. scan_device_real takes the
+   `else` branch (line ~1240): askpass = 1; key_data = grub_malloc (GRUB_CRYPTODISK_MAX_PASSPHRASE) (1244). cleanup
+   (1316-1323) memsets and frees it; key_data keeps the freed pointer. put() then uses it.
+4. OOM at 1244 goes to error_no_close with key_data == NULL (assigned from the failed malloc), so put() computes
+   NULL - 20 and reads e->len there.
+
+Consequence:
+memset (freed_ptr - 20, 0, *(u32 *)(freed_ptr - 4)). The bytes before a grub_malloc block belong to the allocator's
+region header/previous block; the length is whatever lives there. I did not look up the exact grub_mm layout, so the
+exact corruption is not established, only that it is a write of attacker-or-garbage-controlled length at a
+non-secret address. For the -P case nothing but the command line is required; for the empty-secret case the
+provisioning must contain an empty passphrase. Not verifiable from the tree who may edit grub.cfg or provision the
+secret on a given deployment (a signed/GPG-enforced config would stop the first trigger for non-owners).
+
+Additional consequence: with -s -P the secret pointer is overwritten by the protector loop, so put() never zeroes
+the real secret (it stays in the secret area).
+
+Fix assessment:
+Holding the pointer returned by get() in a separate local and passing that to put() removes the aliasing for every
+path. Rejecting -s with -P removes the unsafe combination; -p/-k are hygiene only (the secret overwrites them).
+
+== Issue 2: header length not bounded by area size (efisecret.c:58-71) ==
+
+Discovery:
+s->size is only used in `s->size < sizeof (*h)` (line 59); h->len is only compared with sizeof (*h) (line 65).
+
+Source trace:
+len = h->len - sizeof (*h) (line 68; size_t arithmetic stored in int; values >= 2^31 turn negative and skip the
+loop, so the reachable range is sizeof(*h) .. INT_MAX). The loop (71-91) advances ptr by e->len while e->len <= len,
+which bounds each entry by h->len, not by s->size. A match returns e->data (line 86); cryptodisk.c:1584 calls
+grub_strlen() on it.
+
+Consequence:
+h->len >= 0x80000014 makes int len negative and skips the walk by accident; h->len in (s->size, 0x80000013] walks
+past the area: reads up to ~2 GiB from s->base. On firmware memory maps this can touch unmapped addresses (fault/hang)
+or
+return a "secret" that lies outside the published area. The area is the firmware-installed config-table entry (OVMF
+reserves it under SEV/TDX), injected by the guest
+owner; the hypervisor cannot forge it in the CC model, and who can write it is not verifiable from the tree. This
+is hardening against malformed injection.
+
+Fix assessment:
+`h->len > s->size` rejection is sufficient since the later checks are all relative to h->len.
+
+== Issue 3: end == 0 and end == 1 entries (efisecret.c:76-87) ==
+
+Discovery:
+`int end = e->len - sizeof (*e)` then `e->data[end - 1]`.
+
+Source trace:
+sizeof (struct secret_entry) = 16 (guid) + 4 (len) = 20 (flexible member data[0] adds nothing; the struct is
+4-aligned from the uint32, so no tail padding). e->len == 20 passes line 73 (not < 20, <= len). end = 0, data[-1]
+is the 4th byte of e->len, which is 0 for any len < 2^24, so line 83 passes. *secret_ptr = e->data lies at the
+end of this entry; grub_strlen() reads whatever follows (next entry's GUID bytes or beyond the header-declared
+area). e->len == 21 with data[0] == 0 gives key_len 0 and enters Issue 1's prompt path.
+
+Consequence:
+Out-of-entry read by strlen, or an unintended empty passphrase. Needs a malformed/misprovisioned entry.
+
+Fix assessment:
+`end < 2` rejection covers both; a valid passphrase needs at least one character plus the NUL.
+
+== Checked, no issue ==
+- Module registration: GRUB_MOD_INIT/FINI use grub_list_push/grub_list_remove with the list-prefix layout of
+  struct grub_secret_entry (next, prev, name); grub_named_list_find works on it. Symbol use of
+  grub_cryptodisk_add_secret_provider makes the module depend on cryptodisk automatically.
+- Guard on the non-EFI/util build: `grub_dl_load` is compiled out for GRUB_UTIL; elsewhere a failing load is
+  followed by the list lookup and a clean error.
+- Entry walk: e->len < sizeof (*e) and e->len > len are rejected before advancing, so the walk always progresses
+  and stays within h->len (modulo Issue 2).
+- -u/-a/-b/by-name paths each call put() once after get(); no early return between get() and put() other than the
+  protector calloc OOM return at ~1589 (leaves the secret in place).
+- Not wiped on the protector-calloc OOM return (~1589) after get(); grub_dl_load() (1573) result ignored, so any
+  module name is accepted before the list lookup; the option help says "optional identifier" but get/put receive
+  arg == NULL.

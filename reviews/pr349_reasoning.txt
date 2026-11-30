@@ -1,0 +1,40 @@
+MR !349 - reasoning (branch pr349, base origin/master, 2 commits, 50 diff lines, two-dot == three-dot)
+
+Phase 0: sanity-scan.sh over origin/master..pr349: no hits. Messages and diff read afterwards; intent matches content.
+
+Issue 1 - double close (5739d9be9)
+  grub_hostdisk_flush_initial_buffer (os_dev), read with rtb cat --ref pr349:
+    fd = open (os_dev, O_RDONLY);
+    if (fd >= 0 && fstat (fd, &st) >= 0 && S_ISBLK (st.st_mode))
+      if (ioctl (fd, BLKFLSBUF, 0))
+        { close (fd); grub_error (...); }
+    if (fd >= 0)
+      close (fd);
+  The new block has no early return, so after close (fd) control reaches the unconditional close (fd). Failing input:
+  any block device on which BLKFLSBUF returns non-zero. Callers (kern/emu/hostdisk.c lines 216 and 570) run during
+  device registration and device.map reading.
+
+Issue 2 - stale data->fd (5739d9be9)
+  grub_util_fd_open_device(): before the ioctl, `data->dev = xstrdup (dev); data->access_mode = ...; data->fd = fd;`.
+  New failure path: close (fd); grub_error; return -1; data->fd, data->dev unchanged.
+  Consumers: (a) the branch condition `data->dev && strcmp (data->dev, dev) == 0 && data->access_mode == ...` is true
+  on the next call, so `fd = data->fd` (closed) is returned and used for seek/read/write; (b) the else-branch for a
+  different device does `close (data->fd)` (double close); (c) grub_util_biosdisk_close() does
+  `if (GRUB_UTIL_FD_IS_VALID (data->fd)) grub_util_fd_close (data->fd)`. Callers of grub_util_fd_open_device
+  (kern/emu/hostdisk.c lines 289, 324, 360) return grub_errno on -1, so a retry is plausible (e.g. a loop in
+  grub-probe/grub-install that continues after an error); not verified that any tool retries.
+
+Issue 3 - leaked errno, possible non-root regression
+  Verified: grub_hostdisk_flush_initial_buffer is void; both callers (kern/emu/hostdisk.c:216 in the device
+  registration function, :570 in read_device_map) ignore failures, so grub_error() leaves grub_errno set and the
+  next `return grub_errno` reports it. grub_util_biosdisk_close() ignores grub_util_biosdisk_flush()'s result.
+  Conditional: if BLKFLSBUF requires CAP_SYS_ADMIN (kernel knowledge, not verified; nothing downloaded), a non-root
+  user with read access to the node previously ignored the failure. Now it hits every device in
+  find_grub_drive/read_device_map and every first open in grub_util_fd_open_device, so non-root grub-probe and
+  grub-fstest would regress.
+
+Observation - inconsistency: the BLKFLSBUF in the "reopen" branch of grub_util_fd_open_device
+  (osdep/linux/hostdisk.c:376, flush before closing a previous RDWR/WRONLY fd) is still unchecked.
+
+Commit 1 (934361d91): biosdisk_flush returning the error is correct locally (no resources held; data->fd stays owned
+by the disk and is closed in biosdisk_close). Only the privilege concern in Issue 3 applies.

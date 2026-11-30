@@ -118,3 +118,10 @@ so valid filesystems are unaffected and corrupt tree blocks now fail early. Whet
 metadata UUID behave differently is not verified (the in-tree superblock struct has no such field); the new hard
 failure could affect
 filesystems whose tree-block UUID differs from the superblock UUID, not verifiable from the tree.
+
+Re-review (head f34511d2c): the ten commits are the prior ones rebased (old 7bd58531e..1315e560f map in order to
+f34511d2c, c6528c707, 085ea00fe, c16f1be13, a12afadcd, 11a8e45c9, 2539aa8e0, a16078014, 9a5134c6a, 86989a555);
+old hashes exist (cat-file -t) and the +/- lines of each old and new commit diff are identical. Issue 1 is not
+fixed: in current source the RAID10 case still only checks nsubstripes != 2 (~1142), the stripe-array check
+(~1287) uses the effective nstripes (line 1035, 0 becomes 1) against chunk_avail, and the retry loop over
+redundancy (= 2) still calls btrfs_read_from_chunk() with i == 1, reading stripe[1] past an 80-byte item.

@@ -1,0 +1,50 @@
+MR !360 - verification trail (branch pr360, base origin/master, 3 commits, 462 diff lines, 8 files)
+
+Phase 0: sanity-scan.sh over origin/master..pr360: only the "build files changed" list (matrix.yml, Makefile.util.def,
+Makefile.core.def), expected for a new unit test. Messages and diff read afterwards: intent matches content.
+Two-dot and three-dot diffs are both 462 lines (rebased).
+
+Parser (grub-core/video/modespec.c, read via rtb cat --ref pr360, with grub_strtoull in kern/misc.c)
+  parse_modespec_int (str, until, max): grub_strtoul (base 0), accepted only if grub_errno == NONE, end != str,
+  value <= max, and after skipping spaces end == until. Return -1 otherwise; since parsed <= max <= INT_MAX the -1
+  sentinel cannot collide. Widths/heights max GRUB_INT_MAX, depth max 0xFF00 >> 8 = 255, so the later
+  `depth << GRUB_VIDEO_MODE_TYPE_DEPTH_POS` (max 0xFF00) is no longer undefined.
+  grub_strtoull sets OUT_OF_RANGE on overflow (also on 32-bit longs via grub_strtoul), so "18446744073709551616" is
+  rejected; each caller then overwrites grub_errno with its own grub_error.
+  Traces (value passed, until = first following 'x'):
+    "0x1080"        -> until = str+1, strtoul reads hex 0x1080, end = str+6 != until -> reject (ambiguous).
+    "1024x0x32"     -> height "0x32" read as hex 50, end past until -> reject.
+    "1024x768x0x20" -> depth "0x20" reaches end -> 32 (matches test).
+    "0xx768"        -> after the 0x prefix no digit: "unrecognized number" -> reject.
+    "01920x1080"    -> base 8 (str[1] in 0-7), stops at '9', end != until -> reject.
+    "08x768"        -> str[1]='8' keeps base 10 -> 8. Accepted, as before; inconsistent with the octal rule, but
+                       unchanged behaviour.
+    "1024\t x\t768\t" -> space skipped before comparing end with until / end of string.
+  Special cases: "auto", "0x0" -> width=height=0, depth -1; "0x0x0" -> all 0 (commit 3). Legacy parse of "0x0x0"
+  was width=height=depth=0, so the final state restores it. In the intermediate state (commit 2) depth was -1;
+  not a functional problem (the test was updated in the same commit) but commit 3's message omits this.
+  Depth 0 versus -1 in grub_video_set_mode: depth != -1 adds DEPTH_MASK to flagmask with value 0. Every adapter
+  setup that reads depth (bochs, cirrus, efi_gop, sdl, vbe, sm712, sis315pro, radeon_*, ... 9 files matched by
+  grep, and video_fb) takes it only from mode_type, where 0 means auto (efi_gop: `bpp == depth || depth == 0`).
+  The only observable -1 vs 0 difference is the flagmask bit, which matters only for callers passing a modemask
+  with DEPTH_MASK: loader/i386/xnu.c:grub_xnu_set_video (requires 32). Master already parsed "0x0x0" as depth 0,
+  so commit 3 restores master behaviour.
+
+grub_video_set_mode changes
+  `mode_end = next_mode; next_mode = *next_mode ? next_mode + 1 : NULL;` then leading trim, trailing trim and
+  `*mode_end = 0`. tmp cannot pass mode_end because ',' and ';' are not spaces; an all-space entry gives
+  mode_end == tmp -> empty string -> parse error as before. The separator char itself is overwritten only when no
+  trailing space exists; next_mode was computed before the write, so no skipped modes. "text" and "auto" now
+  accept surrounding whitespace. The "keep" prefix handling above the loop is untouched.
+
+Consumers of the strings: gfxterm (gfxmode), i386/linux.c (gfxpayload, "%ux%ux%u,%ux%u" from the VESA table),
+multiboot.c ("%dx%dx%d,%dx%d,auto" only when width, height, depth are all non-zero), xnu, bsd. A parse error still
+aborts the whole list (unchanged, stated in the commit message). Multiboot depth is taken from the kernel header;
+a value above 255 previously wrapped through the mask, now makes set_video_mode return an error. Its callers
+(multiboot_mbi.c:383, multiboot_mbi2.c:561) print the error and boot with no graphics mode; the ",auto" fallback is
+skipped. Contrived malformed header; no security impact seen.
+
+Unit test walk-through: all valid and invalid entries re-derived by hand against the code above; grub_errno is reset
+before each call. Build wiring: modespec.c added to libgrubmods.a (next to video.c), to kernel (videoinkernel) and
+to the video module (with the header); the test program links libgrubmods.a, kern/misc.c and the test library like
+image_unit_test; .gitignore and the CI native matrix updated. Not built or run (CI does that).
