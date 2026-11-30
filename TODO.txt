@@ -11,12 +11,5 @@
 - script: check for re-reviews (helpers/review-check.sh)
 	instead of manual checks
 
-- final review-done check for new PRs should be scripted, instead of doing it ad-hoc, like:
-    ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-     │ cd reviews; for n in $(cat ../data/new.txt); do f=pr$n.md; res=$(grep -c '^### Issue ' $f); r=$( [ -f pr${n}_reasoning.txt ] && echo R ); i=$( [ -f pr${n}_investigation.txt ] && echo I ); c=$(awk '/^\*\*Commits:\*\*/{p=1;next} /^## /{p=0} p && /^[0-9]+\. /' $f | wc -l); echo "pr$n issues=$res commits=$c files=${r}${i}"; done; echo "--- over-120 / github / emails ---"; for n in $(cat ../data/new.txt); do for f in pr$n.md pr${n}_reasoning.txt pr${n}_investigation.txt; do [ -f $f ] && { awk -v F=$f 'length>120{print F": line "NR" len "length}' $f; grep -l -i 'github\.com' $f; grep -n -E '[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.[a-z]{2,}' $f | head -2 | sed "s|^|$f: email? |"; }; done; done; echo "sweep done"
-    ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-    Please write the script and save it in the helpers/* and let orchestrator know to use it as a final step.
-
-
 - looks like you were using some script to wrap around reviews to 120 chars. save it into helpers/
     and make it reusable -- let's use it in the reviews if the linter reports >120chars

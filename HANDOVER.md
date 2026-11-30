@@ -106,13 +106,13 @@ refactors, or documentation changes unless explicitly asked.
    - Normalize trivial house-format nits yourself (title `# AI Review: MR !N - <title>`,
      `**Commits:**` numbered list, a missing `---` between issues) — mechanical only. Never add
      or alter the `*Review agent: …*` footer yourself; a missing one goes back to the review agent.
-   - Run `helpers/lint-reviews.sh prN [prM ...]` for the batch; it must print `lint: PASS`. It
-     FAILs on a wrong `MR !N` header number, and WARNs on an `## Additional findings` section
-     over ~6 lines or a `**Re-review**:` intro over ~4 lines — treat those WARNs as real: trim
-     the review and move the detail into `_investigation.txt`, don't ignore them. (The shell
-     is zsh: it does not word-split `$ids`, so build an array — `ids=(); for n in $(cat
-     data/new.txt); do ids+=("pr$n"); done; helpers/lint-reviews.sh "${ids[@]}"` — and don't
-     `cd` in a Bash call, the directory persists.)
+   - **Final check: `helpers/review-done.sh`** (no args = every MR in `data/new.txt`; or pass MR
+     numbers/`prN` ids if the file is already gone). It prints issues / commit-list length /
+     companion files per review, then runs `helpers/lint-reviews.sh` on the same ids; it must end
+     with `lint: PASS`. The linter FAILs on a wrong `MR !N` header number, and WARNs on an
+     `## Additional findings` section over ~6 lines, a `**Re-review**:` intro over ~4 lines or a raw
+     e-mail address — treat those WARNs as real: trim the review and move the detail into
+     `_investigation.txt`, don't ignore them. Don't `cd` in a Bash call; the directory persists.
    - Read the *whole* final `.md`, not just the part that changed: a restructure can leave a
      missing `---` separator, a wrong issue count, a stale link target or an inconsistent
      "Nothing was built or run" sentence. Run the linter on every id and read its WARNs, not just the
@@ -254,7 +254,8 @@ review agent finishes. Summarize each MR's reported conclusion so it can attack 
 ## What "no intervention" means in practice
 
 It already runs hands-off: you delegate, the two agents do the work, you read + lint +
-approve. Your only routine keystrokes are launching the two agents and running the linter.
+approve. Your only routine keystrokes are launching the two agents and running
+`helpers/review-done.sh`.
 Intervene beyond that **only** when: an agent stops early (resume it), a companion is missing
 (bounce it back), a house-format nit needs a one-line fix, or a red-flag finding warrants a
 quick targeted spot-check. Everything else — trust the pipeline and report.

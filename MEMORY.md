@@ -78,6 +78,7 @@ by this script, never by this session.
 
 **Helpers**:
 - `helpers/lint-reviews.sh prNN [...]` - Pre-finalization checks for new reviews (Phase 5)
+- `helpers/review-done.sh [N ...]` - Orchestrator's final batch check: per-review summary, then the linter
 
 **Data**:
 - `grub/` - Git repo with all branches (**DO NOT MODIFY**)
@@ -100,7 +101,8 @@ detailed repo write-up in `docs/REVIEW_PROCESS.md` and the agent-facing paths/re
 - Consult `docs/BUG_PATTERNS.md` (Subsystem → classes map) before Phase 1; append recurring patterns.
 - Bases: `origin/master` for `prNN`, `c160b5861…` for `YYYY-MM-NNNN`. Essential `rtb` commands are in
   "Quick Reference" below.
-- Finalize with `helpers/lint-reviews.sh` (120-char width, GitLab links, companion-file consistency).
+- Finalize with `helpers/review-done.sh` (summary + `helpers/lint-reviews.sh`: 120-char width, GitLab links,
+  companion-file consistency).
 
 ### Re-reviewing Updated MRs
 

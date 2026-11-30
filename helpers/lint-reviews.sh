@@ -46,6 +46,7 @@
 #        - the "For more details" link is below "## Additional findings"
 #        (all three were missed by agents and fixed by hand in the
 #        2026-11-30 batch)
+#  12. no raw e-mail addresses (obfuscate as " at " / " dot ")      [WARN]
 #
 # Exit status: 0 if no FAILs, 1 if any FAIL, 2 on usage error.
 
@@ -178,6 +179,16 @@ for raw in "$@"; do
       warn "the 'For more details' link sits above '## Additional findings' -- move it to the end, before the footer"
     fi
   fi
+
+  # 12. e-mail addresses must be obfuscated in public text (" at ", " dot ")
+  for f in "$md" "$reasoning" "$investigation"; do
+    [ -f "$f" ] || continue
+    # reserved/placeholder domains (example.com, *.test, domain.tld, ...) are not real addresses
+    em=$(grep -noE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$f" |
+      grep -viE '@([a-z0-9-]+\.)*(example(\.(com|org|net))?|test|invalid|localhost|domain\.(tld|topleveldomain))$' |
+      cut -d: -f1 | sort -un | head -3 | paste -sd, -)
+    [ -n "$em" ] && warn "$(basename "$f"): raw e-mail address on line(s) $em -- obfuscate as ' at ' / ' dot '"
+  done
 done
 
 printf '\n'

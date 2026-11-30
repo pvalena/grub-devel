@@ -18,6 +18,7 @@ to the owning document. Read this first to understand the system; read the point
 | Phase 0 malicious-intent / prompt-injection scan | global `sanity-check` skill |
 | Read-only source access (`rtb`) | global `review-toolbox` skill |
 | Pre-finalization lint (width, links, header, section-length, companion-file rules) | `helpers/lint-reviews.sh` |
+| Final batch check (per-review summary + the lint above) | `helpers/review-done.sh` |
 
 If a fact appears both here and in one of these, the other document wins — this file should describe
 *shape and rationale*, never the authoritative value.
@@ -36,7 +37,7 @@ A review request enters and leaves the session through automation; the review it
 4. **Double-check** — per group, a *separate, fresh-context* adversarial agent re-verifies every finding
    and hunts for missed ones; it can also promote an "observation" to an issue (or demote one), in which
    case the verified chain goes back to the review agent, not into the files by the orchestrator.
-5. **Approve** — the orchestrator reads, runs `helpers/lint-reviews.sh`, and approves; it does **not**
+5. **Approve** — the orchestrator reads, runs `helpers/review-done.sh` (summary + lint), and approves; it does **not**
    re-verify against source (only a targeted spot-check on a red flag).
 6. **Submit** — after the session stops, `submit-review.sh` posts each `reviews/prNN.md` **verbatim as a
    public GitLab MR comment** and swaps the label to `AI-Reviewed-No-Issues` / `-Found-Issues`; the commit
