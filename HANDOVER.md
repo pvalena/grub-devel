@@ -60,7 +60,14 @@ refactors, or documentation changes unless explicitly asked.
    review agents in rolling waves of ~8-9 concurrent). Re-reviews are sized like new MRs.
    **Keep an agent table** in your running notes — group → MRs → review-agent id →
    adversarial-agent id — because after a context compaction `ListAgents` shows only recent
-   agents and `SendMessage` needs the id.
+   agents and `SendMessage` needs the id. Keep it in a file (e.g. `/tmp/claude-batch/AGENTS.md`) so it
+   survives compaction. **Large batches** (37 MRs on 2026-11-30 ran as 16 groups, ~10-12 agents
+   concurrent without trouble): write the filled-in template plus the `rtb facts` output once to
+   `/tmp/claude-batch/REVIEW_BRIEF.md` and `ADV_BRIEF.md`, and give each agent a short prompt ("read the
+   brief first; targets …; MR-specific notes …") — the agent still runs `rtb facts` itself. Test every
+   command you put in a brief (a wrong `sanity-scan.sh` usage in the brief got one agent denied).
+   **Cross-MR interplay:** when two queued MRs touch the same function or one relies on code the other
+   removes (pr343/pr357, pr347/pr360), tell both agents and the adversarials, so each review notes it.
    Run `rtb facts` (the `review-toolbox` read-only wrapper — call `rtb` plainly, `helpers/rtb` where the
    shell alias is unavailable; never an absolute path or an `RTB=` variable) and paste its output
    into the prompt so the agent starts with paths/refs/rules fixed up front
@@ -87,7 +94,13 @@ refactors, or documentation changes unless explicitly asked.
      verified chain and the exact constraints. For a promotion that touches security or memory
      safety, first spot-check the chain yourself (the exact lines — init order, consumer,
      failing input); in this batch the adversarial promoted pr221, pr324 and pr247 that way.
-     Then re-read, lint, and approve.
+     Then re-read, lint, and approve. In the 2026-11-30 batch the adversarial changed 8 of 16 groups
+     (promoted pr343#2, pr344#2, pr346#1/#2, pr348, a missed pr353 issue; demoted pr353#5) — budget for
+     a rework round on roughly half the groups. You decide each DISAGREE: accept a promotion only with a
+     concrete failing input attributable to the MR; keep a security item an observation when the
+     attacker precondition already grants the capability (FACTS "Classifying findings"), and list that
+     ruling as a judgment call in the report. A review agent may also push back on an adversarial
+     claim (pr343: wrong caller argument) — spot-check that one line yourself and side with the source.
    - Normalize trivial house-format nits yourself (title `# AI Review: MR !N - <title>`,
      `**Commits:**` numbered list, a missing `---` between issues) — mechanical only. Never add
      or alter the `*Review agent: …*` footer yourself; a missing one goes back to the review agent.
@@ -100,7 +113,8 @@ refactors, or documentation changes unless explicitly asked.
      `cd` in a Bash call, the directory persists.)
    - Read the *whole* final `.md`, not just the part that changed: a restructure can leave a
      missing `---` separator, a wrong issue count, a stale link target or an inconsistent
-     "Nothing was built or run" sentence.
+     "Nothing was built or run" sentence. Run the linter on every id and read its WARNs, not just the
+     PASS line (pr335 shipped with its "For more details" link above Additional findings).
 6. **Report** a concise batch summary to the user (per-MR: commits + CLEAN or ISSUES(n) with
    one line each). Flag any security issue as the actionable one, list judgment calls the user
    may want to overrule (e.g. an observation that could be an issue), and note process

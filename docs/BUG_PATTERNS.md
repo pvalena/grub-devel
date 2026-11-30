@@ -217,13 +217,24 @@ menu titles) in a shared heap, so an overflow corrupts `grub_mm` metadata. The 4
   by following an index/link field (`e_shstrndx`, `sh_link`) without separately checking that specific
   target's type/offset — the exemption for "doesn't need file backing" and "safe to trust its offset"
   are different claims, and conflating them lets a crafted input pick an exempted entry as the target.
+- A new bound `size > A - B` is void when `A < B` can happen: check that every operand derived from a header
+  field is validated somewhere (pr348: `inode_size - data_offset`, `log2_inode` never checked in
+  `grub_xfs_sb_valid()`, so 128 - 176 wraps). A wrap that is "rejected" only because a huge value truncates
+  to a negative `int` is luck, not a guard.
+- A range check must use the same coordinates as the allocation: pr377 checks unmasked Mach-O addresses while
+  `xnu_kernel64` allocates from `& 0x0fffffff` ones (write ~512 MiB past the chunk). A length check against
+  the generic header (`cmdsize >= 8`) does not cover hooks that read a larger struct; also confirm the header
+  itself fits before reading it.
+- A count raised to a minimum (`nstripes ? : 1`) for the size check, while a later path assumes a geometry
+  that needs more entries (RAID10 retry reads `stripe[1]`), is an exempt case (pr327).
 
-**Seen in:** pr127#4 (DNS option length), pr146#2 (strcat), pr155#3 (log_sector_size),
-pr159 (missing separator), pr240 (i386/linux.c prot_file_size underflow / memcpy dropped read bounds),
-2025-05-0221 (title length double-increment), pr286 (ELF `SHT_NOBITS` section-bounds exemption bypass),
-pr324 (RAID10 `validate_segment` rewritten but `far == 0` still accepted with the offset flag: read succeeds
-without writing the buffer; when an MR rewrites a validation condition, re-derive every exempted branch),
-pr245 (`tail += sz` wrong base/length past the NUL).
+**Seen in:** pr327 (RAID10 `nstripes` 0/1), pr332#2/#3 (`h->len` vs area size, `data[end-1]` at `end == 0`),
+pr348 (symlink bound wraps), pr377#1/#2 (masked vs unmasked range, undersized `cmdsize`), pr127#4 (DNS option length),
+pr146#2 (strcat), pr155#3 (log_sector_size), pr159 (missing separator), pr240 (i386/linux.c prot_file_size underflow /
+memcpy dropped read bounds), 2025-05-0221 (title length double-increment), pr286 (ELF `SHT_NOBITS` section-bounds
+exemption bypass), pr324 (RAID10 `validate_segment` rewritten but `far == 0` still accepted with the offset flag: read
+succeeds without writing the buffer; when an MR rewrites a validation condition, re-derive every exempted branch), pr245
+(`tail += sz` wrong base/length past the NUL).
 
 ## double-free-uaf-dangling
 
@@ -257,9 +268,16 @@ pointer left there is a mismatched free / UAF, not just a leak.
   payload bytes, so any larger request takes the copy path (pr241#1). Fix: return the buffer (`char **`).
 - A `grub_free (p)` in a retry branch without `p = NULL`, followed by a `goto` to a cleanup label that frees
   `p` again, is the same shape (pr124#2, `file_info`).
+- **A shared field reused as a handle:** code that later frees or wipes "through" a struct field that other
+  paths overwrite (pr332: `put(&cargs.key_data)` after the protector loop or the passphrase prompt replaced
+  and freed `key_data` → memset on freed heap, and the real secret is never wiped). Keep the owned pointer in
+  its own local.
+- **Unload hook vs new state:** `grub_loader_set()` runs the *previous* unload hook; if that hook now frees
+  globals the new command has already filled (pr354: `kernel_file`), the second `linux` frees its own
+  kernel. Fix: `grub_loader_unset ()` before resolving, as multiboot/xen do.
 
-**Seen in:** pr124#2, pr196#1, pr226#2, pr241#1, 2025-05-0103 (`controller_data`), 2026-01-0039 (static MFA
-password).
+**Seen in:** pr332#1, pr354, pr124#2, pr196#1, pr226#2, pr241#1, 2025-05-0103 (`controller_data`), 2026-01-0039 (static
+MFA password).
 
 ## low-level-ub-platform
 
@@ -322,10 +340,19 @@ wrong platform).
 - For `#!/bin/sh` + bash-isms: confirm the job image's `/bin/sh` is really not bash (release-cli/alpine
   = busybox ash; many CI images = dash) and that a sibling script uses `#!/bin/bash` deliberately — the
   lower-risk fix is POSIX syntax, not the bash shebang unless the image is confirmed to ship bash (pr238).
+- **Shellcheck "fixes" that change behaviour** — reproduce each in `/tmp` with `bash` and `dash` (pr353):
+  quoting a list that callers split on purpose (`grub_move_to_front "${list}"` gets one argument); quotes
+  added inside an **unquoted heredoc** are emitted literally into `grub.cfg` (`initrd " /a /b"`); switching
+  a sed script to double quotes inside backticks halves backslashes twice; `ls ./*.po | cut -d. -f1` yields
+  empty names; `test "$x" != ;` after dropping the `x` prefix and its operand is a syntax error (status 2).
+- `a && b && c` under `set -e` does **not** abort when `a` or `b` fails — only the last command counts
+  (pr329). Check what the script does next before calling it harmless.
+- Before reporting a vendored-script change, confirm GRUB's build actually runs that script (pr353: the
+  libgcrypt helper scripts are not run; demoted to an observation).
 
-**Seen in:** pr89#2, pr124 (guard), pr132, pr216, pr238 (`#!/bin/sh` + `pipefail`/`[[`), 2025-03-0102
-(ARGON2ID enum), 2025-03-0211 (phantom member), 2025-06-0183 (stale "sorted" comment), 2025-07-0005
-(missing TPCM header).
+**Seen in:** pr329 (`&&` under `set -e`), pr353#1-#5 (quoting regressions), pr89#2, pr124 (guard), pr132, pr216, pr238
+(`#!/bin/sh` + `pipefail`/`[[`), 2025-03-0102 (ARGON2ID enum), 2025-03-0211 (phantom member), 2025-06-0183 (stale
+"sorted" comment), 2025-07-0005 (missing TPCM header).
 
 ## api-contract
 
@@ -402,9 +429,16 @@ entry-level `entry->restricted` authentication that `grub_menu_execute_entry()` 
   / `check_signatures` / GPG-signed config: there the injected value defeats a documented guarantee.
 - Look for the tree's own precedent for the safe form: `kern/efi/sb.c` honours `MokSBState` only without
   `RUNTIME_ACCESS`; `appendedsig.c` refuses changes under lockdown; `loadenv` supports a variable whitelist.
+- **Secrets crossing GRUB's own trust boundary** (cached keys, passphrases): a "discard on untrusted input"
+  guard must reach every copy, not only the registry — keys already copied into a pending initrd context
+  survive the clear (pr346#2). Grep every `grub_memcpy` of the secret and every free path (wiped or not).
+- **Verified bytes vs used bytes:** when GRUB verifies a file through its own reader but hands a *host path*
+  to another program (grub-emu → kexec), a size-only match does not prove the loaded bytes are the verified
+  ones (pr354). Weigh the writer precondition (host root) before calling it an issue.
 
 **Seen in:** pr247#1 (`GRUB_ENV` variable applied unfiltered after `grub_lockdown()`), pr241 (replayed label
-skips `restricted`; reported as a note because it needs NVRAM write access).
+skips `restricted`; reported as a note because it needs NVRAM write access), pr346#2 (key survives the
+guard in the initrd context), pr354 (verify-then-kexec gap; note, needs host root).
 
 ---
 

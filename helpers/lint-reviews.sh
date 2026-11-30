@@ -40,6 +40,12 @@
 #  10. last non-empty line is the review-agent footer              [WARN]
 #        "*Review agent: Claude <model> <version>*" (written by the review
 #        agent; WARN only, since older reviews predate the footer)
+#  11. house structure                                            [WARN]
+#        - a "## Issues Found" section exists (clean: "No issues found.")
+#        - commit-list items read "N. **<hash>** - <subject>"
+#        - the "For more details" link is below "## Additional findings"
+#        (all three were missed by agents and fixed by hand in the
+#        2026-11-30 batch)
 #
 # Exit status: 0 if no FAILs, 1 if any FAIL, 2 on usage error.
 
@@ -156,6 +162,21 @@ for raw in "$@"; do
     ok "footer: $last"
   else
     warn "no review-agent footer -- last line should be '*Review agent: Claude <model> <version>*'"
+  fi
+
+  # 11. house structure: "## Issues Found" section, commit-list item format, details link at the end
+  grep -qE '^## Issues Found' "$md" ||
+    warn "no '## Issues Found' section (clean reviews say 'No issues found.' under it)"
+  bad_commits=$(awk '/^\*\*Commits:\*\*/{c=1; next}
+    c && /^[0-9]+\. /{ if ($0 !~ /^[0-9]+\. \*\*[0-9a-f]+\*\* - /) n++; next }
+    c {c=0} END {print n+0}' "$md")
+  [ "$bad_commits" -gt 0 ] && warn "$bad_commits commit-list item(s) not in the form 'N. **<hash>** - <subject>'"
+  if grep -qE '^For more details|^See \[' "$md"; then
+    link_ln=$(grep -nE '^For more details|^See \[' "$md" | tail -1 | cut -d: -f1)
+    af_ln=$(grep -nE '^## Additional findings' "$md" | tail -1 | cut -d: -f1)
+    if [ -n "$af_ln" ] && [ "$link_ln" -lt "$af_ln" ]; then
+      warn "the 'For more details' link sits above '## Additional findings' -- move it to the end, before the footer"
+    fi
   fi
 done
 

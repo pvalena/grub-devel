@@ -189,7 +189,12 @@ reportable (pr307); check a branch is rebased before reviewing (pr218: two-dot d
 three-dot — review `origin/master...prNN`); a first-round "cosmetic/observation" ruling must trace its
 consumers — the adversarial promoted pr221 (stale errno consumed by `return grub_errno`), pr324 (`far == 0`
 exempt branch) and pr247 (security: preset `check_signatures` from an EFI variable) (all in `FACTS.md`
-"Classifying findings"). Agent scratch access (`/tmp`, downloads, `patch`/compile) is allowed only when
+"Classifying findings"). The 37-MR batch of 2026-11-30 (16 groups, shared brief files in
+`/tmp/claude-batch/`) had the adversarial change half the groups — new bound shapes (unsigned wrap from an
+unvalidated header field, masked vs unmasked range), shellcheck quoting regressions and secret-copy gaps are
+now in `docs/BUG_PATTERNS.md`; orchestration lessons (brief files, cross-MR pairs, judging DISAGREEs) are in
+`HANDOVER.md` steps 3 and 5, and `helpers/lint-reviews.sh` check 11 now WARNs on house-structure slips.
+Agent scratch access (`/tmp`, downloads, `patch`/compile) is allowed only when
 required to finish a review — CI does the builds; the rule is in `FACTS.md` and `HANDOVER.md`. The full
 per-finding analysis is in `reviews/*_reasoning.txt`. When a new review
 surfaces a recurring pattern, append it to `docs/BUG_PATTERNS.md` (see its "Maintenance" section).
