@@ -43,18 +43,16 @@ refactors, or documentation changes unless explicitly asked.
 
 1. **Read `data/new.txt`** — it holds the MR numbers to review (pipeline-populated; read-only
    to you). Empty or absent ⇒ nothing to do; say so and wait.
-2. **Classify each number N** (cheap, do it yourself):
-   - re-review if `reviews/prN.md` already exists, else new;
-   - confirm the branch exists: `rtb rev prN` (prints `missing` and exits 1 if absent; all
-     source reads go through `rtb`, see below). A missing branch is an
-     operator problem (`checkout-new.sh` aborts on the first failure): leave that MR out of the
-     batch and flag it in the report — don't review a stale or absent branch;
-   - **rebase pre-flight:** compare `rtb diff --ref origin/master..prN | wc -l` with
-     `rtb diff --ref origin/master...prN | wc -l`. A two-dot diff far larger than the three-dot one
-     (pr218: 39,344 vs 245 lines) means the branch is not rebased: the agents review it regardless,
-     as the MR's own changes (merge-base / three-dot diff), the `.md` carries a one-line note, and the
-     batch report says so — don't let a bogus whole-tree diff reach them;
-   - size it (cheap: `rtb diff --ref origin/master...prN | wc -l`, `rtb log` for the commit count).
+2. **Classify each number N: run `helpers/review-check.sh`** (no args = `data/new.txt`). It prints,
+   per MR and without any branch content (safe before Phase 0): NEW / RE-REVIEW (`reviews/prN.md`
+   exists), BRANCH OK / MISSING (`rtb rev prN`), the commit count, and the two-dot vs three-dot diff
+   sizes. Act on it:
+   - **MISSING** is an operator problem (`checkout-new.sh` aborts on the first failure): leave that
+     MR out of the batch and flag it in the report — don't review a stale or absent branch;
+   - **NOT-REBASED** (two-dot diff far larger than three-dot; pr218: 39,344 vs 245 lines): the agents
+     review it regardless, as the MR's own changes (merge-base / three-dot diff), the `.md` carries a
+     one-line note, and the batch report says so — tell the agent, so no bogus whole-tree diff reaches it;
+   - the commit count and three-dot size drive the grouping in step 3.
 3. **Group the batch and spawn one review agent per group** using the template below.
    **Sizing:** 3-4 MRs per agent is the norm; 5+ only when every MR is a few lines; a large or
    complex MR (many commits, new module, crypto/MMU, hundreds of lines) goes alone or with one

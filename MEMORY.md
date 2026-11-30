@@ -77,6 +77,7 @@ by this script, never by this session.
   guards + subsystem map); consult in Phase 1, append to when new patterns are found
 
 **Helpers**:
+- `helpers/review-check.sh [N ...]` - Batch pre-flight: new/re-review, branch present, commits, rebase check
 - `helpers/lint-reviews.sh prNN [...]` - Pre-finalization checks for new reviews (Phase 5)
 - `helpers/review-done.sh [N ...]` - Orchestrator's final batch check: per-review summary, then the linter
 

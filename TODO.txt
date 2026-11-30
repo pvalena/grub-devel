@@ -6,8 +6,5 @@
 
 - 120-char-check should be a script (no manual check required); verify and document
 
-- script: check for re-reviews (helpers/review-check.sh)
-	instead of manual checks
-
 - looks like you were using some script to wrap around reviews to 120 chars. save it into helpers/
     and make it reusable -- let's use it in the reviews if the linter reports >120chars
