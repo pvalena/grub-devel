@@ -195,7 +195,8 @@ unvalidated header field, masked vs unmasked range), shellcheck quoting regressi
 now in `docs/BUG_PATTERNS.md`; orchestration lessons (brief files, cross-MR pairs, judging DISAGREEs) are in
 `HANDOVER.md` steps 3 and 5, and `helpers/lint-reviews.sh` check 11 now WARNs on house-structure slips.
 Agent scratch access (`/tmp`, downloads, `patch`/compile) is allowed only when
-required to finish a review — CI does the builds; the rule is in `FACTS.md` and `HANDOVER.md`. The full
+required to finish a review — CI does the builds; every fetch goes through the sanity-check skill's
+`download-scan.sh` (scan before read, mandatory); rule: `FACTS.md`, `HANDOVER.md`, the review skill. The full
 per-finding analysis is in `reviews/*_reasoning.txt`. When a new review
 surfaces a recurring pattern, append it to `docs/BUG_PATTERNS.md` (see its "Maintenance" section).
 
