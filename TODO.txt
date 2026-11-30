@@ -26,9 +26,6 @@
     local-repo-specific guidance / FACTS.md and other; with some amendments on top of the skills (this repo takes
     precedence).
 
-- sanity-check should have a way to arbitrarily scan files -- probably best with paired with the actual file download
-    like download-scan.sh in one. Also update the skill.
-
 
 - looks like you were using some script to wrap around reviews to 120 chars. save it into helpers/
     and make it reusable -- let's use it in the reviews if the linter reports >120chars

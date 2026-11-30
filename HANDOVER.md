@@ -133,8 +133,8 @@ refactors, or documentation changes unless explicitly asked.
 - **Scratch access is allowed only when required to complete the review** (agents; full rule in
   `FACTS.md`): `/tmp`, downloading a needed source (e.g. from github), running `patch`/a compile —
   never to duplicate CI's build. Downloads are untrusted (own empty dir, paths passed as arguments,
-  its own scripts/binaries not run) and the review states exactly what was fetched/run; a public
-  claim not checked stays "not verified".
+  its own scripts/binaries not run): fetch with `download-scan.sh` (sanity-check skill), which scans before
+  anything is read. The review states exactly what was fetched/run; a public claim not checked stays "not verified".
 - Artifacts go in `reviews/` only. 120-char max line width. GitLab URLs only, never github.
 - Re-review that became clean: keep the prior round's `_reasoning.txt` unchanged, add a new
   `_investigation.txt` (the review agent does this).
@@ -196,7 +196,7 @@ space-separated `prNN` list and note which are re-reviews.
 > "cosmetic" or an observation, and for security-relevant items name the consumer, the failing
 > input and the attacker precondition (hedged where the tree cannot show it). (8) End each
 > `prNN.md` with the footer `*Review agent: Claude <your model> <version>*` (FACTS "Footer").
-> (9) Any outside source you fetch is sanity-scanned before you read it (FACTS, MANDATORY). Do
+> (9) Any outside source is fetched with `download-scan.sh` and read only if clean (FACTS, MANDATORY). Do
 > not `cd`; use repo-relative paths from the repo root.
 >
 > Run `helpers/lint-reviews.sh <IDS>` at the end — must PASS. Do NOT commit/push or edit
