@@ -43,7 +43,10 @@ L="${my}/helpers/gitlab-lib.sh"
 
             [[ "$m" == "$(echo "$G" | cut -d'!' -f2 | cut -d' ' -f1)" ]]
 
-            grep -qE "^${m}$" "$D" && continue
+            grep -qE "^${m}$" "$D" && {
+                echo -e "\n\n>> Warning: skipping already done MR: ${m}"
+                continue
+            }
 
             echo -e "\n\n>>> $b: $m\n"
 
