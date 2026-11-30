@@ -27,6 +27,8 @@ refactors, or documentation changes unless explicitly asked.
 
 ## Operating model (who does what)
 
+- **You follow the `delegate-and-verify` skill** (agents follow the skills listed in FACTS "Skills to
+  follow"); this runbook and `FACTS.md` amend the skills and win where they differ.
 - **Delegated agents do the reviewing.** You (the orchestrator) do NOT review or
   re-verify source yourself, except a quick targeted spot-check on a genuine red flag.
 - Per **group** of MRs (see step 3 for sizing): **one review agent** (writes the reviews) →
@@ -142,7 +144,9 @@ refactors, or documentation changes unless explicitly asked.
 ## Authoritative references (orchestrator; agents get FACTS + the review skill)
 
 - `~/.claude/skills/review/SKILL.md` — Phases 0-6, two-agent delegation pipeline, re-review
-  handling. `~/.claude/skills/sanity-check/SKILL.md` — Phase 0.
+  handling. `~/.claude/skills/sanity-check/SKILL.md` — Phase 0 and outside sources.
+  `~/.claude/skills/delegate-and-verify/SKILL.md` — the orchestration pattern you follow.
+  Per-role skill list: FACTS "Skills to follow" (this repo's docs take precedence).
 - `MEMORY.md` — pipeline context, current status, file/update policy (it points here & to the
   skill for workflow/delegation; bug-class cases live in `docs/BUG_PATTERNS.md`).
 - `docs/BUG_PATTERNS.md` — recurring bug classes + false-positive guards (per subsystem).
@@ -174,8 +178,9 @@ space-separated `prNN` list and note which are re-reviews.
 > fixes against current source, and keep the Re-review intro ≤4 lines.
 >
 > Follow exactly: `~/.claude/skills/review/SKILL.md` (Phases 0-6) and
-> `~/.claude/skills/sanity-check/SKILL.md` (Phase 0); consult `docs/BUG_PATTERNS.md` for the
-> touched subsystem before reporting. (FACTS, pasted below, has the paths/refs/rules.)
+> `~/.claude/skills/sanity-check/SKILL.md` (Phase 0), `review-toolbox` for reads; consult
+> `docs/BUG_PATTERNS.md` for the touched subsystem before reporting. Don't invent workflow steps:
+> FACTS (pasted below) amends the skills and wins where they differ.
 >
 > Rules per MR: (1) Phase 0 sanity scan in the FACTS order — dump messages+diff to temp files
 > (`rtb messages --ref origin/master..prNN`, `rtb diff --ref origin/master..prNN`) and pattern-scan
@@ -218,6 +223,9 @@ review agent finishes. Summarize each MR's reported conclusion so it can attack 
 > sed/head`). **Run `rtb facts` yourself as your first action** and follow it — also appended
 > below for reference, but your own run is authoritative if anything changed since the review
 > agent ran.
+>
+> Follow the skills in FACTS "Skills to follow" (adversarial: `review` Phases 2 and 6,
+> `sanity-check`, `review-toolbox`); FACTS wins where they differ.
 >
 > Reviews under test: <for each MR: id, reported CLEAN or the specific issue(s) claimed, and
 > the files/functions touched>.

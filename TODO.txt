@@ -17,11 +17,6 @@
     ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
     Please write the script and save it in the helpers/* and let orchestrator know to use it as a final step.
 
-- agents should use/follow relevant skills for their workflow; not invent the workflow; the skills are sanity-check,
-    review skill, review-toolbox etc.; Ochestrator should follow delegate-and-verify; all this additionally to the
-    local-repo-specific guidance / FACTS.md and other; with some amendments on top of the skills (this repo takes
-    precedence).
-
 
 - looks like you were using some script to wrap around reviews to 120 chars. save it into helpers/
     and make it reusable -- let's use it in the reviews if the linter reports >120chars

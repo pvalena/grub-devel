@@ -12,6 +12,17 @@ Code reviews of GRUB2 merge requests submitted upstream to **gnu-grub/grub** on 
 under `reviews/` only: `prNN.md` plus `_reasoning.txt` (reviews with issues) /
 `_investigation.txt` (large/complex clean reviews).
 
+## Skills to follow (do not invent the workflow)
+
+Follow the global skills for the workflow; this file and `HANDOVER.md` amend them and **take precedence**
+where they differ. If neither covers a step, say so in your return message rather than improvising.
+- Review agent: `review` (Phases 0-6, re-reviews), `sanity-check` (Phase 0, and every outside source),
+  `review-toolbox` (`rtb`, all source reads), `bug-patterns` + `docs/BUG_PATTERNS.md` (what to look for).
+- Adversarial agent: `review` (Phase 2 "Verify Findings", Phase 6 "Double-Check"), `sanity-check`,
+  `review-toolbox`, `bug-patterns`; the verifier role of `delegate-and-verify`.
+- Orchestrator: `delegate-and-verify` (produce → adversarial verify → approve), `review` ("Reviewing
+  Multiple MRs"), with `HANDOVER.md` as the runbook.
+
 ## Sources and refs
 
 - Source `grub` = the `./grub` repo (READ-ONLY). It is the default `rtb` source.
