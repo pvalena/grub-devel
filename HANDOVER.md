@@ -45,8 +45,8 @@ refactors, or documentation changes unless explicitly asked.
    to you). Empty or absent ⇒ nothing to do; say so and wait.
 2. **Classify each number N** (cheap, do it yourself):
    - re-review if `reviews/prN.md` already exists, else new;
-   - confirm the branch exists: `git -C grub rev-parse --verify --quiet prN` (a one-off
-     existence probe; all source reads go through `rtb`, see below). A missing branch is an
+   - confirm the branch exists: `rtb rev prN` (prints `missing` and exits 1 if absent; all
+     source reads go through `rtb`, see below). A missing branch is an
      operator problem (`checkout-new.sh` aborts on the first failure): leave that MR out of the
      batch and flag it in the report — don't review a stale or absent branch;
    - **rebase pre-flight:** compare `rtb diff --ref origin/master..prN | wc -l` with
@@ -130,7 +130,7 @@ refactors, or documentation changes unless explicitly asked.
 - **Zero false positives** — every reported bug is confirmed in actual source, not the diff.
 - **All source inspection goes through `rtb`** — mandatory for you and every agent. Never read
   code with raw git in any form (`git -C grub …`, `cd grub && git show/log/diff … | sed/head`);
-  the only allowed raw git is the one-off existence probe `git -C grub cat-file -t <hash>`.
+  existence probes use `rtb rev <ref|hash>` too — no raw git at all.
 - **Never** commit, push, modify `grub/`, or edit `data/new.txt`.
 - **Scratch access is allowed only when required to complete the review** (agents; full rule in
   `FACTS.md`): `/tmp`, downloading a needed source (e.g. from github), running `patch`/a compile —
@@ -173,7 +173,7 @@ space-separated `prNN` list and note which are re-reviews.
 >
 > Targets: **<IDS>**. Mark any re-reviews (`reviews/prNN.md` already exists) — handle them per
 > the skill's "Re-reviewing Updated MRs" and the pasted FACTS: fetch the CURRENT commit list
-> fresh (never the prior round's), verify old hashes with `git -C grub cat-file -t` and content
+> fresh (never the prior round's), verify old hashes with `rtb rev OLD` and content
 > with `rtb diff OLD^ OLD` vs `rtb diff NEW^ NEW`, treat a dropped commit as reportable, confirm
 > fixes against current source, and keep the Re-review intro ≤4 lines.
 >

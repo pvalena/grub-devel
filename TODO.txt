@@ -1,5 +1,3 @@
-- `git -C ... cat-file -t ` should be replaced by rtb implementation intead; draft it (and other changes in local docs)
-
 - the "For more details" line doesn't break the 120-chars check, because it's a link, and the URL is not a rendered
     markdown. The linter should ignore it (just this occurence) / and does not need fixing by agents. Fix and document.
 
