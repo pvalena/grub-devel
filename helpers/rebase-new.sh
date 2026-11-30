@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 
-set -xe
+set -e
 zsh -n "$0"
 
 [[ "$(basename "$PWD")" == 'grub' ]] || cd grub

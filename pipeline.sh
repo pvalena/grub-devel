@@ -161,7 +161,7 @@ while :; do
     # Let's handle git as well
 
     run "git add reviews/*.(md|txt)"
-    run "git add data/*.txt"
+    run "git add data/"
 
     R="$(reviews)"
     [[ -n "$R" && "$R" != ' ' ]]
