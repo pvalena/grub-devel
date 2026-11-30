@@ -1,5 +1,5 @@
 # .rtbrc — review-toolbox source registry for the GRUB2 MR review project.
-# Read by `rtb` (~/.claude/skills/review-toolbox/rtb). Only variable assignments
+# Read by `rtb` (or its launcher helpers/rtb). Only variable assignments
 # are read out of this file; no logic runs. Paths are relative to the repo root
 # (the cwd during reviews), so this works identically on the host and in the
 # review container (/grub-devel), where grub/ sits at ./grub either way.

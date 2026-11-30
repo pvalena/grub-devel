@@ -94,8 +94,9 @@ detailed repo write-up in `docs/REVIEW_PROCESS.md` and the agent-facing paths/re
 `FACTS.md` — not duplicated here. Repo specifics worth having at hand:
 
 - Phase 0 sanity scan via the `sanity-check` skill, before any raw branch content (REJECT ⇒ stop).
-- Read source only through `rtb` (`~/.claude/skills/review-toolbox/rtb`; `.rtbrc` registers `grub`
-  as the default source) — never raw `cd grub && git …`. Run `rtb facts` and paste it into subagents.
+- Read source only through `rtb` (call it plainly; `helpers/rtb` where the shell alias is unavailable; never
+  an absolute path or an `RTB=` variable; `.rtbrc` registers `grub` as the default source) — never raw
+  `cd grub && git …`. Run `rtb facts` and paste it into subagents.
 - Consult `docs/BUG_PATTERNS.md` (Subsystem → classes map) before Phase 1; append recurring patterns.
 - Bases: `origin/master` for `prNN`, `c160b5861…` for `YYYY-MM-NNNN`. Essential `rtb` commands are in
   "Quick Reference" below.
@@ -197,7 +198,8 @@ surfaces a recurring pattern, append it to `docs/BUG_PATTERNS.md` (see its "Main
 
 ## Quick Reference
 
-**Essential commands** (`rtb` = `~/.claude/skills/review-toolbox/rtb`, read-only source wrapper):
+**Essential commands** (`rtb` = the read-only source wrapper, called plainly; `helpers/rtb` where the
+shell alias is unavailable):
 ```bash
 # Review workflow (new MRs) — read through rtb, not raw git
 rtb log  --ref origin/master..prNN --head 1000  # Count/list commits

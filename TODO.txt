@@ -3,9 +3,6 @@
 
 - `git -C ... cat-file -t ` should be replaced by rtb implementation intead; draft it (and other changes in local docs)
 
-- agents often run `R=~/.claude/skills/review-toolbox/rtb; $R --help 2>&1`; are some better instructions needed
-    (`rtb facts`?), so all major usecases are covered by some quick-start command list?
-
 - For agents: the access to `/tmp`, downloading required sources from github, and running commands like compilation
     or patching (all given here only as an example) is allowed strictly only if it is required to complete the review.
     (But strictly speaking, the build itself is done in CI pipeline, so it's not desirable
@@ -16,9 +13,6 @@
 
 - cd XYZ is no longer necessary, because you're (and agents never switching into a different directory
 	please make sure that this is followed
-
-- RTB=~/.claude/skills/review-toolbox/rtb is no longer necessary, because there's helpers/rtb wrapper instead
-	please make sure that this is followed (in agents as well)
 
 - 120-char-check should be a script (no manual check required); verify and document
 

@@ -61,8 +61,9 @@ refactors, or documentation changes unless explicitly asked.
    **Keep an agent table** in your running notes — group → MRs → review-agent id →
    adversarial-agent id — because after a context compaction `ListAgents` shows only recent
    agents and `SendMessage` needs the id.
-   Run `rtb facts` (the `review-toolbox` read-only wrapper, `~/.claude/skills/review-toolbox/rtb`)
-   and paste its output into the prompt so the agent starts with paths/refs/rules fixed up front
+   Run `rtb facts` (the `review-toolbox` read-only wrapper — call `rtb` plainly, `helpers/rtb` where the
+   shell alias is unavailable; never an absolute path or an `RTB=` variable) and paste its output
+   into the prompt so the agent starts with paths/refs/rules fixed up front
    — but also instruct it (the template does) to run `rtb facts` itself as its first action; the
    pasted copy is a fallback, not a substitute, since `FACTS.md` can change after you capture it.
    Wait for its completion notification. If it stops early (e.g. after Phase 0 only), resume
@@ -145,7 +146,8 @@ space-separated `prNN` list and note which are re-reviews.
 > You are performing GRUB2 merge-request code reviews. Repo root:
 > ${ABSOLUTE_PATH_TO_THIS_REPO}. Branches live in the `grub/`
 > subdir — READ-ONLY. Base for each MR is `origin/master` (rebased). Read source only through
-> `rtb` (the read-only `review-toolbox` wrapper, `~/.claude/skills/review-toolbox/rtb`): use
+> `rtb` (the read-only `review-toolbox` wrapper; call `rtb` plainly, or `helpers/rtb` if the alias is
+> unavailable — never an absolute path or an `RTB=` variable): use
 > `rtb log/cat/diff/grep/messages` for EVERY source read. Never invoke git directly to read code
 > in any form — not `git -C grub …`, not `cd grub && git show/log/diff … | sed/head`. **Run
 > `rtb facts` yourself as your first action** and follow it — the output (paths/refs/rules) is
@@ -196,7 +198,8 @@ review agent finishes. Summarize each MR's reported conclusion so it can attack 
 > You are an ADVERSARIAL reviewer independently double-checking already-written GRUB2 reviews.
 > Repo root: ${ABSOLUTE_PATH_TO_THIS_REPO}; branches in `grub/`
 > (READ-ONLY); base `origin/master`. Read source only through `rtb` (the read-only
-> `review-toolbox` wrapper, `~/.claude/skills/review-toolbox/rtb`) for EVERY source read —
+> `review-toolbox` wrapper; call `rtb` plainly, or `helpers/rtb` if the alias is unavailable — never an
+> absolute path or an `RTB=` variable) for EVERY source read —
 > never invoke git directly in any form (`git -C grub …`, `cd grub && git show/log/diff … |
 > sed/head`). **Run `rtb facts` yourself as your first action** and follow it — also appended
 > below for reference, but your own run is authoritative if anything changed since the review

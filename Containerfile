@@ -18,8 +18,8 @@ ENV MODEL=claude-sonnet-5
 # --- config: host Claude config + skills (skip skills/plugins .git and skills CLAUDE.md) -------
 # Copies the host's ~/.claude CONFIG so the container behaves like the host: skills, plugins,
 # global settings.json + CLAUDE.md — all at the same $HOME-relative path, so
-# ~/.claude/skills/review-toolbox/rtb (the read-only review wrapper reviews rely on) resolves
-# identically here. review-toolbox is REQUIRED; executable bits are preserved by COPY.
+# the shared review-toolbox rtb implementation (launched via the repo's helpers/rtb; reviews rely on
+# it) resolves identically here. review-toolbox is REQUIRED; executable bits are preserved by COPY.
 # DELIBERATELY NOT copied (private / huge / not shareable — variant A must stay shareable):
 # projects/ (session transcripts, 100M+), history.jsonl, sessions/, file-history/, cache/,
 # shell-snapshots/, backups/, debug/, stats-cache.json, and any credentials.
