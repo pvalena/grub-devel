@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#
+# rtb — thin launcher for the shared review-toolbox source-inspection script.
+#
+# There is intentionally NO project-local copy of the rtb implementation: the
+# logic lives once, in the shared `review-toolbox` skill
+# (~/.claude/skills/review-toolbox/rtb). This launcher only
+#   (a) points that implementation at THIS project's source registry
+#       (.rtbrc), and
+#   (b) provides a stable, allowlistable path (`Bash(helpers/rtb *)`) so
+#       reviewers approve one command prefix.
+#
+# Overrides:
+#   $RTB_IMPL  — path to the shared rtb implementation (default below)
+#   $RTB_CONF  — explicit source registry (otherwise defaults to this repo's)
+#
+set -euo pipefail
+
+bash -n "$0"
+
+# Repo root = parent of the directory this script was INVOKED through, taken
+# logically (no readlink / pwd -P): helpers/ may be a symlink shared between
+# checkouts (e.g. vuln-embargo/helpers -> ../grub-devel/helpers), and each
+# checkout must use its own .rtbrc. If invoked via some other path (e.g. a
+# $PATH symlink) where no .rtbrc sits next to it, RTB_CONF stays unset and the
+# shared impl resolves ./.rtbrc from the current directory.
+repo=$(cd -L "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -L)
+
+# Default the source registry to this project's conf, unless the caller set one
+# explicitly. If the conf isn't present yet (not set up), defer to the shared
+# impl's own resolution so it can emit its "create .rtbrc" hint.
+if [[ -z "${RTB_CONF:-}" && -r "$repo/.rtbrc" ]]; then
+  export RTB_CONF="$repo/.rtbrc"
+fi
+
+# Locate the shared implementation.
+impl=${RTB_IMPL:-"$HOME/.claude/skills/review-toolbox/rtb"}
+if [[ ! -x "$impl" ]]; then
+  printf 'rtb: shared implementation not found/executable at %s\n' "$impl" >&2
+  printf '     install the review-toolbox skill, or set $RTB_IMPL to its rtb path.\n' >&2
+  printf '     https://github.com/pvalena/claude-skills/tree/main/review-toolbox\n' >&2
+  exit 2
+fi
+
+exec "$impl" "$@"
