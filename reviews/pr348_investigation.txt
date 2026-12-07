@@ -1,0 +1,51 @@
+MR !348 - re-review investigation (branch pr348, base origin/master, 8 commits, 1 file grub-core/fs/xfs.c)
+
+Phase 0: sanity-scan.sh over origin/master..pr348: no flags. Commit messages and diff read afterwards: intent matches
+content. Two-dot and three-dot diffs are both 254 lines (rebased). All sources read with rtb cat --ref pr348.
+Nothing fetched, built or run. Compiling and real XFS images: not verified.
+
+Commit mapping (old hash from the prior round verified with rtb rev; +/- lines compared per commit)
+  bf85154a9 -> cddcedca3  identical          ae1609463 -> 216fad743  identical
+  b223686bd -> 885d66603  identical          c6244d1e3 -> 33faeede0  identical
+  2bcf5d204 -> 20e449418  identical          16da7f27a -> bbec4ae24  identical
+  21e2d3510 -> ab1611c33  identical          b8b34d207 -> d852f00fd  reworked (below)
+No commit dropped, split or added.
+
+Prior issue (inline symlink bound wraps), re-verified in current source
+  grub_xfs_sb_valid(): rejects log2_inode < XFS_DINODE_MIN_LOG (8) or > XFS_DINODE_MAX_LOG (11), in the same condition
+  as the magic and log2_bsize checks, so a failing superblock stops grub_xfs_mount() before any inode is read.
+  grub_xfs_read_symlink() case XFS_INODE_FORMAT_INO: inode_size = 1 << log2_inode (>= 256 after the check);
+  data_off = grub_xfs_inode_data() - &inode = 100 (version <= 2) or 176 (struct size, version >= 3), at most 176.
+  Test: data_off > inode_size || size > inode_size - data_off. The subtraction is reached only when
+  data_off <= inode_size, so it cannot wrap, and the first test alone would also protect it if the superblock check
+  were removed. size < 0 is rejected earlier (grub_ssize_t). Inline target of up to inode_size - data_off bytes
+  stays inside the node allocation (fshelp_size = sizeof(node) - sizeof(inode) + inode_size). grub_strndup then
+  reads at most size bytes. FIXED.
+  Related root recoffset (fork_offset == 0): inode_size - (keys - inode), keys offset <= 180 < 256: no wrap now.
+  log2_inode 8..11 is the real XFS range (256 to 2048 bytes), so no valid filesystem is newly rejected.
+  EXT format: numread != size frees symlink and sets BAD_FS only if grub_errno is clear; unsupported formats set
+  NOT_IMPLEMENTED_YET at the end of the switch (BTREE only; INO and EXT return inside the cases).
+
+Other commits, re-read in full functions
+  Free entries (grub_xfs_iterate_dir): skiplen read only when skip + 2 <= end, else 0; reject if < 4 or
+  > end - direntry (direntry < end by the loop condition, so the difference is positive); dirblock freed on every
+  error path, including the name-past-end branch added by commit 1. "if (!magic) continue" keeps the buffer.
+  Extent list (grub_xfs_read_block, FORMAT_EXT): exts + nrec*16 against node + fshelp_size, grub_mul/grub_add guard
+  overflow. The root node is data->diropen, last member of the data allocation (realloc'd to inode_size +
+  sizeof(data) - sizeof(inode) + 1), other nodes are fshelp_size + 1 allocations.
+  Btree (grub_xfs_btree_fits): nrec <= recoffset and keys + 16*recoffset <= limit, which covers keys
+  [0, nrec) and pointers at index i - 1 + recoffset <= 2*recoffset - 1. Root limit is inode end; block limit is
+  leaf + bsize. For a BMAP block recoffset = (bsize - header)/16; for bsize smaller than the header the size_t quotient
+  truncates to a negative int and is rejected.
+  Termination: root level > 16 rejected; each block must have level < previous, so at most 16 iterations and
+  `while (leaf->level)` reaches 0. A root level of 0 in btree format is rejected (no block level is < 0). All new
+  error paths free leaf.
+  Mount: tmp = grub_realloc (data, sz); on failure goto fail frees the original data; no later use of the old pointer.
+  features2: ~XFS_SB_VERSION2_BITS_SUPPORTED is an int, cast to uint32 by the be32 conversion, so all bits outside
+  0x2/0x8/0x80/0x200 are tested (the old be16 form covered only part of the field). Whether real v4 filesystems set
+  other bits is not verified.
+
+Exempt cases kept from the prior round (pr348_reasoning.txt): (a) odd skiplen over-reads at most 8 bytes of heap at
+`end`, never output, result BAD_FS; (b) sblock.bsize is never cross-checked with log2_bsize, malloc(bsize) precedes
+the reads of magic/level/numrecs, only bsize = 0 reads neighbouring heap and the later fits check rejects; code not
+rewritten by this MR.

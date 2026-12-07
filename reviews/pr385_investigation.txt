@@ -1,0 +1,17 @@
+MR !385 - verification trail (branch pr385, grub-core/disk/nvme.c)
+
+identify():
+  - Identify Controller (opcode 0x06, CNS=1, NSID 0) into the 4 KiB ident buffer; MDTS read at byte 77 (matches
+    NVMe base spec Identify Controller layout; spec not fetched, from memory - "not verified" externally).
+  - mdts clamped to 20 so 0x1000ULL << mdts cannot overflow; mdts==0 means no limit -> 512 cap.
+  - buffer re-zeroed before the namespace identify; ident_buffer freed by the `fail:` path on every -1/res return.
+  - mdts_sectors (u64) compared with 512 before narrowing into the u32 field.
+Arithmetic, 512 B LBA: MDTS=3 -> 64 sectors, min_sectors = 64 -> OK, agglomerate = 64 >> 6 = 1.
+  4 KiB LBA: min_sectors = 64 >> 3 = 8; MDTS=0 -> 512 sectors; agglomerate shift 3 -> 64 (same as old
+  `512 >> (6 + 9 - 12)`). MDTS=3 (32 KiB) with 4 KiB LBA -> 8 sectors -> agglomerate 1.
+  Because max_sectors is a power of two >= 64 >> (log-9), max_agglomerate = max >> (15-log) >= 1 always.
+Disk layer: grub_disk_read_small reads a whole GRUB_DISK_CACHE_SIZE block (64 x 512 B) for unaligned heads/tails,
+  so a controller limit below that cannot work; rejection at probe is consistent with the commit message.
+nvme_readwrite: `size > dev->max_sectors_per_transfer` replaces `size > 512`; PRP list sizing unchanged (<= 512
+  entries since the cap never grows above 512). log_sector_size > 12 now refused: previously accepted but disk
+  layer / PRP math not validated for it.

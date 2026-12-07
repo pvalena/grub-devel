@@ -1,0 +1,24 @@
+MR !392 - grub-shell: Support Fedora path for ovmf32 - verification trail
+
+Source read: `rtb cat tests/util/grub-shell.in --ref pr392 --lines 170,250` (full i386-efi and x86_64-efi cases).
+
+Control flow of the i386-efi case after the patch:
+1. `pflash=${srcdir}/OVMF32.fd` exists -> use it.
+2. `pflash_code=${srcdir}/OVMF32_CODE.fd` exists -> use it (vars optional, tested with -f).
+3. NEW: `[ -f /usr/share/edk2/ovmf-ia32/OVMF_CODE.fd ]` -> sets pflash_code to `.../OVMF_CODE.secboot.fd` and
+   pflash_vars to `.../OVMF_VARS.fd`, then appends both -drive options unconditionally.
+4. else: Debian paths, each branch testing `[ -f "$pflash" ]` / `[ -f "$pflash_code" ]` on the variable it passes.
+
+Finding: in step 3 the tested file (OVMF_CODE.fd) is not the file used (OVMF_CODE.secboot.fd), and
+OVMF_VARS.fd is never tested. Steps 2 and 4 test exactly what they pass (steps 2/4 even test vars separately
+or in the guarded branch). Failing case: host with OVMF_CODE.fd but missing OVMF_CODE.secboot.fd (or missing
+OVMF_VARS.fd) enters step 3; QEMU is started with a nonexistent pflash file and exits with an error, and the
+Debian fallback and the "Firmware not found" message are never reached.
+
+Consumers: only tests/util/grub-shell.in itself (grub-shell, used by the functional tests); no runtime GRUB code
+is affected. Package contents of Fedora edk2-ovmf-ia32: not verified (nothing fetched).
+
+Suggested fix: test `OVMF_CODE.secboot.fd` (the file passed) or pass `OVMF_CODE.fd`, and optionally test the vars
+file as step 2 does.
+
+Hygiene (not issues): space-indented `elif`; the x86_64-efi "Firmware not found" text still says only Debian.

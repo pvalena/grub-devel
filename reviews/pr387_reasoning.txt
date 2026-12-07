@@ -1,0 +1,27 @@
+MR !387 - reasoning (checked on branch pr387 via rtb cat)
+
+Issue 1
+  grub-core/lib/arg.c grub_arg_parse: `char **argl = 0; int num = 0;` add_arg () is only called for positional
+  args; at the end `*args = argl; *argnum = num;` -> NULL / 0 for `lsefivar -n`. grub_extcmd_dispatcher passes
+  new_args / new_argc to the handler. grub_cmd_lsefivar then does dump_efi_variable (argv[0]) -> read of NULL[0].
+  On platforms that map page 0 this reads firmware memory and parses garbage as the name; elsewhere it faults.
+  `lsefivar` is registered with grub_register_extcmd_lockdown, so reachable with a shell.
+  With `lsefivar -n a b`, argc == 2 and "b" is silently ignored.
+
+Issue 2
+  parse_guid_and_name: *name = grub_strdup (str + 37); dump_efi_variable passes it to dump_variable_data and never
+  frees it (also leaks on the not-found path).
+
+Issue 3
+  dump_variable_data (void) calls grub_error (GRUB_ERR_INVALID_COMMAND, ...) on status != SUCCESS and returns.
+  dump_efi_variable returns GRUB_ERR_NONE unconditionally. Consumers: the shell prints grub_errno after the
+  command, so the message shows by accident, but the command's return value claims success; in scripts the
+  return value is what is tested. For `-l`: dump_efi_variables loops over get_next_variable_name; any variable for
+  which grub_efi_get_variable_with_attributes fails (e.g. read-restricted/ deleted between enumeration and read)
+  now sets grub_errno without aborting; the next iterations do not clear it and the function returns NONE.
+
+Checked and fine: GUID parsing - length >= 38 and str[36]=='-' checked before indexing, hex nibbles accumulated into
+b[16] (k reaches 32 exactly), field byte order matches the printed "%pG" form; name length is not bounded but is
+converted by grub_utf8_to_utf16_alloc in grub_efi_get_variable_with_attributes. Zero-length variables: get_variable
+returns SUCCESS with NULL data and size 0, hexdump (0, NULL, 0) prints nothing.
+Other MRs in batch touching lsefivar.c: none.

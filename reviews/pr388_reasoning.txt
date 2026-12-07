@@ -1,0 +1,160 @@
+PR388 reasoning - zfs: endianness rewrite + datto (OpenZFS native) encryption
+==============================================================================
+
+Scope: 2 commits, 3,126-line diff (rebased: two-dot and three-dot diffs identical). Files: zfs.c, zfscrypt.c,
+zfs_fletcher.c, zfs_sha256.c, sa_impl.h, spa.h, zfs.h. No vendored/imported file; everything was read from the tree
+via rtb. Nothing was fetched or built. Phase 0 scan clean; commit messages are bare subjects.
+Not verified against OpenZFS: the on-disk crypto layout (MAC/IV placement, AAD composition, encrypted-type table,
+Oracle nonce layout, whether check_signatures would catch tampered files). Findings are code-level.
+Security preconditions for issues 1-2: a disk writer plus a key loaded via zfskey.
+
+1. Integrity of encrypted data
+------------------------------
+(a) zfscrypt.c grub_zfs_decrypt_datto(), end of function:
+      for (i = 0; i < 2; i++)
+        if (grub_zfs_to_cpu64 (expected_mac[i], endian) != grub_le_to_cpu64 (mac[i]))
+          grub_dprintf("zfs", N_("MAC verification failed"));
+      return GRUB_ERR_NONE;
+    grub_zfs_decrypt_oracle() above it returns grub_error (GRUB_ERR_BAD_FS, ...) for the same condition. zio_read
+    tests only the returned err.
+(b) zio_read(): the checksum guard is `if (!BP_IS_EMBEDDED(bp) && !datto_encrypted)`, evaluated before the block that
+    resets `datto_encrypted = 0` for `datto_dnode_encryption` with no module/key ("Skipping decrypt of bonus"). So
+    level-0 dnode blocks are never checksummed, with or without key, and never decrypted without key. Other datto-
+    encrypted types (file data, directory ZAPs, SA) are skipped too, relying on (a).
+(c) The two authentication checks that do exist are weak: the level-0 HMAC check (zfs.c, `grub_crypto_memcmp
+    (&zc.zc_word[2], hmac, 8)`, only when key_datto.hmac_key is set) and the level > 0 child-pointer hash
+    (`grub_crypto_memcmp (&zc.zc_word[2], hash, 8)`) both compare 8 of the 16 MAC bytes (words 2 and 3 of the
+    checksum); hmac[1]/hash[1] are byte-swapped on foreign pools but never compared. The level > 0 hash is a plain
+    SHA512 over masked blk_prop and checksum words 2-3 of the children (add_blkptr_to_aad), no key involved.
+Concrete failure: flip bits in a CCM/GCM ciphertext block of an encrypted file; GRUB returns the modified plaintext
+(counter-mode malleability lets the attacker choose the delta). Consumer: any read of grub.cfg/kernel from the dataset.
+A wrong key cannot occur: load_key_datto() checks the wrapped key's own MAC. Hygiene (moved from the first draft):
+grub_zfs_decrypt_datto(): `cipher = grub_crypto_cipher_open (GRUB_CIPHER_AES); if (!cipher) return
+grub_crypto_gcry_error (err);` with err == 0 returns GRUB_ERR_NONE with the buffer still encrypted. Precondition is a
+missing AES module, not attacker input.
+
+2. Datto dnode AAD loop (zio_read)
+-----------------------------------
+Input is compbuf, the raw dnode block, processed before any MAC check:
+  per 512-byte dnp: memcpy 64 core bytes to aad; for i < dnp->dn_nblkptr: add_blkptr_to_aad (dnp->dn_blkptr[i]);
+  spill: add_blkptr_to_aad (dnp->dn_spill); bonus = DN_BONUS(dnp); bonusmaxptr = dnp + 1 (minus 128 with spill);
+  bonusmaxlen = bonusmaxptr - bonus; memcpy (crypt|aad, bonus, bonusmaxlen).
+DN_BONUS(dnp) = dn_bonus + (dn_nblkptr - 1) * 128 (include/grub/zfs/dnode.h:47); dn_bonus is at offset 192.
+- dn_nblkptr = 4: bonus at 576 > 512, difference negative, as grub_size_t about 2^64 into grub_memcpy.
+- dn_nblkptr = 3 with spill: bonus at 448, bonusmaxptr at 384: still negative. The fix must test bonusmaxptr >= bonus,
+  not only bound nblkptr to 3.
+- add_blkptr_to_aad() reads dn_blkptr[i] beyond the dnode and writes 32 bytes per pointer into `aad` (psize bytes);
+  255 pointers is 8 KiB per dnode, so a 16 KiB block overflows. Legit dnodes: nblkptr <= 3 gives at most 224 bytes
+  (64 + 96 + 64) of aad; 1 pointer + spill gives 320.
+Nothing validates dn_nblkptr (read only here and in the byteswap loop).
+Reachability (corrected): the parent L1 check is the unkeyed SHA512 over the children's blk_prop and checksum words 2-3
+(issue 1c); it does not cover the dnode block contents, and the dnode block's own checksum is skipped (1b). So editing
+dn_nblkptr in an existing encrypted dnode L0 block passes every check; no forged objset is needed, and plain
+corruption reaches it as well. The branch needs grub_zfs_decrypt and key_datto.master_key set (else the "Skipping
+decrypt" path). Because the loop runs before decrypt_datto()'s MAC comparison, fixing issue 1 does not help.
+
+3. Memory leaks (consolidated)
+------------------------------
+- zio_read: `crypt` and `aad` (psize each) are freed only on the malloc-failure path; after decrypt_datto() and the
+  copy-back loop they leak: 2 * psize per encrypted dnode-block read (dnode_get() has a one-block cache, so listings
+  repeat it).
+- parse_sa(): `zio_read (bp, &sahdrp, NULL, data)` for the spill block; no grub_free on any path (the old code had
+  free_sahdrp in each of the three copies).
+- grub_zfs_load_key_datto(): `cipher` is opened per wrap key; on the success path and on the two malloc-failure returns
+  it is never grub_crypto_cipher_close()d (only the failure/continue paths close it).
+- dnode_get_fullpath(): subvol->key_datto.{master_key,hmac_key} (32 + 64 bytes) and crypt_datto_data.{iv,mac,master,
+  hmac} (about 12-16 + 16 + 32-ish + 64 bytes; a repeated ZAP name overwrites the pointer) are never freed;
+  zfs_unmount() frees devices, dnode_buf, dnode_mdn, file_buf and the Oracle keyring only. Roughly 250 bytes per
+  grub_zfs_open()/grub_zfs_dir(), since each calls zfs_mount() and dnode_get_fullpath(). (I dropped the "keys left in
+  heap" angle: grub_free never scrubs anywhere.)
+- load_key_datto() failure returns (`grub_error` "unsupported crypto algo" / "crypto keys are invalid", return of a
+  zeroed struct) leave grub_errno set; dnode_get_fullpath() assigns subvol->key_datto and never checks or clears it.
+  The consumer of the stale grub_errno was not traced.
+- Observation: the second `dnode_get (&(data->mos), crypt_obj, 0 /* ?? */, &crypt_dn, data)` is dead code: the first
+  call (type 0xc4) populates the one-block cache, so the second is a cache hit and its `err` is overwritten.
+- grub_zfs_open() returns `err` after parse_sa() failure without zfs_unmount(): pre-existing (master did the same with
+  zio_read), not new.
+
+4. parse_sa
+-----------
+Replaces three copies. Returns GRUB_ERR_NONE without writing the outputs when (a) dn_bonuslen == 0 and no
+DNODE_FLAG_SPILL_BLKPTR (master: "filesystem is corrupt") or (b) sa_magic matches neither LE nor BE SA_MAGIC.
+grub_zfs_open(): `grub_uint64_t fsize; err = parse_sa (&data->dnode, NULL, &fsize, data); ... file->size = fsize;`
+reads an uninitialised local in both cases. Non-attacker trigger for (b): an encrypted dataset read without zfskey or
+without zfscrypt: zio_read() leaves the dnode's SA bonus as ciphertext ("Skipping decrypt of bonus"), so the magic
+mismatches. What I could confirm: fill_fs_info() (master-node ZAP is not an encrypted type, so it is reachable
+keyless) and iterate_zap() then set mtimeset = 1 with mtime left at 0. For the uninitialised fsize in grub_zfs_open()
+I could not confirm a keyless path: reaching a file dnode needs the directory ZAP (type 20, encrypted), which errors
+first without the key; so the confirmed trigger for fsize is crafted/corrupt SA dnodes (a), (b).
+
+5. iterate_zap
+--------------
+Old SA branch: grub_print_error (); return 0 (skip the entry, continue listing). New: `return err;` from an int hook;
+mzap_iterate does `if (hook (...)) return 1`, so iteration stops and grub_errno stays set.
+The deleted `info.case_insensitive = ctx->data->subvol.case_insensitive;` was inside the SA branch on master
+(origin/master zfs.c:4341) with no replacement; info is memset to 0, so SA datasets with casesensitivity=insensitive
+report 0 to the dirhook consumer. (The old code also read the bonus from ctx->data->dnode instead of dn; fixed here.)
+
+6. Foreign-endian pools (swap runs only when !GRUB_ZFS_IS_NATIVE_BYTEORDER(BP_GET_BYTEORDER(bp)))
+-------------------------------------------------------------------------------------------------
+- grub_zfs_byteswap_dnode_proper(): `for (unsigned i = 0; i < dn->dn_nblkptr; i++) swap (&dn->dn_blkptr[i])` with
+  dn_blkptr[1]; dn_nblkptr up to 255. grub_zfs_byteswap_dnode() then calls grub_zfs_byteswap_type (dn->dn_bonus,
+  dn->dn_bonuslen, dn->dn_bonustype); UINT64 types swap dn_bonuslen / 8 words; dn_bonuslen is an unvalidated 16-bit
+  field (area is at most DN_MAX_BONUSLEN = 320). Writes land past the 512-byte dnode; dnodes at the end of the
+  zio_read buffer leave the allocation. Crafted input: a foreign-endian dnode with dn_bonuslen = 0xFFFF.
+- It swaps dn->dn_bonus (offset 192), not DN_BONUS(dn): for nblkptr 2 or 3 the first loop already swapped those bytes
+  as blkptrs, so they are swapped twice (UINT64/ZAP bonus types) and the real bonus at 320/448 is not swapped.
+- byteswap_table has 54 entries (0-53; I counted the rows: 3 x 16 + 6; my first draft said 70, wrong).
+  DMU_OT_DSL_KEYCHAIN = 54 and DMU_OT_NUMTYPES = 55 (dmu.h:124-125) so a type-54 block calls grub_fatal in
+  get_byteswap_type(); grub_zfs_byteswap_type()'s switch only knows UINT8/DNODE/OBJSET/ZAP/UINT64 and
+  `default: grub_fatal`, so DMU_BSWAP_ZNODE (17), OLDACL (18), ACL (33) also abort. DMU_OT_BYTESWAP_MASK is 0x3f
+  (dmu.h:30): a `type & 0x80` id includes the 0x20 flag (ids 10-63 all reach grub_fatal). Oracle keychain objects on
+  foreign (SPARC) pools are type 54, so that case also regresses (master swapped per field).
+- Objsets: `for i < len / sizeof (objset_phys_t)` with sizeof == OBJSET_PHYS_SIZE == 2048 (dmu_objset.h:29), while
+  make_mdn() and zfs_mount() accept osp >= OBJSET_PHYS_SIZE_V14 = 1024. For a 1024-byte (pre-userused) objset the loop
+  runs zero times, so os_meta_dnode is never swapped (MOS in zfs_mount() and every dataset objset via make_mdn()).
+  Looping at the smaller size would swap os_userused/groupused past the buffer, so a size clamp is needed.
+- The datto AAD loop calls `grub_zfs_byteswap_type ((aad + aad_offset), bonusmaxlen, dnp->dn_bonustype)` for
+  non-encrypted bonus types with no endianness guard. On native pools it can reach grub_fatal (dn_bonustype >= 54, or
+  17/18 which datto_is_encrypted_type() classes as not encrypted) with the issue 2 preconditions, and it swaps the AAD
+  bonus bytes even when no swap is wanted. Whether OpenZFS wants that swap is not verified.
+- Observation only (demoted): raw SA header/size/type reads in dnode_get_path() and zp_* reads. The SA header read is
+  the same as on master (SA hdrsize was read raw there too); the ZNODE part is not independently reachable: on foreign
+  pools grub_fatal fires first, on native pools the raw reads are correct. Incomplete fix, not a separate defect.
+
+7. check_dataset_readable lost its crypt-bit guard (listing regression)
+-----------------------------------------------------------------------
+Master: `if (pool_version >= SPA_VERSION_FEATURES && (ds_bp.blk_prop >> 61) & 1) return GRUB_ERR_NONE;` with
+*readable = 0, so fill_fs_info() returned success without mtime and the dataset stayed listed. The branch deletes the
+test (check_dataset_readable now checks only large_dnode), so fill_fs_info() continues to make_mdn() ->
+zio_read (ds_bp). The bp has bit 61 set; zio_read() uses `data->subvol.is_datto_encrypted`, which describes the
+subvolume of the path being listed, not the child:
+- unencrypted parent: is_datto_encrypted == 0 -> oracle_encrypted = 1 (even for the OBJSET type) -> "module zfscrypt
+  isn't loaded" or "no key found in keychain"; fill_fs_info returns it; iterate_zap_fs() does `grub_errno = 0;
+  return 0;` and the child silently disappears from the listing. (My first draft called the removal an intentional
+  fail-closed change; for reading it is, for listing it is a regression.)
+- encrypted parent: OBJSET block is read (no encryption flags for that type), but subsequent master-node/root dnode
+  blocks of the child are decrypted with the parent's key_datto; with the MAC not enforced (issue 1) the result is
+  garbage metadata instead of an error.
+
+Other observations (not issues)
+-------------------------------
+- Oracle decrypt: master `algo_decrypt (..., mac, sw + 1, 3, 12)`; branch `algo_decrypt (..., NULL, 0, mac, sw, 12,
+  12)`.
+  CCM L=3 / GCM nonce_len=12 are equivalent, but sw is grub_uint32_t[4], so the 12-byte nonce window moved from bytes
+  4-15 to bytes 0-11. Also: DVA index from `(prop >> 60) & 3` to fixed blk_dva[2] on bit 61, and the
+  `pool_version >= SPA_VERSION_FEATURES` gate around the crypt-bit handling is gone. Master is the working baseline;
+  which layout is right is not verifiable from the tree: ask the author for justification and a test vector.
+- Large dnodes in the encrypted dnode loop: the loop assumes a 512-byte stride; if an extended bonus is encrypted
+  contiguously the keystream would be misaligned (not verified; large dnodes are rejected elsewhere).
+- zio_read_gang(): `zc` built from native DVA_GET_VDEV/DVA_GET_OFFSET/blk_birth while embedded-checksum types expect
+  on-disk order (the label path now uses grub_cpu_to_zfs64). Pre-existing mixture on master.
+- zfs.c now references grub_crypto_hash/hmac_buffer/memcmp/gcry_error and GRUB_MD_SHA512; zfs's Makefile.core.def entry
+  has no depends. Whether genmoddep makes zfs.mod depend on crypto/gcry_sha512 was not verified.
+- dnode_get(): the `if (data->dnode_buf == 0) grub_free (dnbuf)` was removed; dnbuf leaks if the dnode_mdn malloc fails
+  (only on OOM; still used for *buf, so no use-after-free).
+- CCM/GCM AAD handling traced for aadsize 0, 10, 14, 15 and > 0xFEFF (first block, ablocks loop, B0 flag bit 6, length
+  block); self-consistent. Against OpenZFS: not verified. AAD endianness for foreign-endian dnodes (64-byte core copied
+  raw while blk_prop is swapped then LE-encoded): not verified.
+
+Other MRs: none of the 21 other branches in this batch touches fs/zfs (diff grep).

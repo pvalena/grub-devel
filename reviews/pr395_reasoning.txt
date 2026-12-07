@@ -1,0 +1,36 @@
+MR !395 - reasoning (all points checked on branch pr395 via rtb cat)
+
+Issue 1 (iteration count parse)
+  grub-core/commands/password_pbkdf2.c, grub_cmd_password:
+    ptr = args[1] + sizeof ("grub.pbkdf2.") - 1;          -> start of hash name
+    hptr = ptr; ptr = grub_strchr (hptr, '.');             -> points AT the '.'
+    pass->hash = grub_strndup (hptr, ptr - hptr);
+    pass->c = grub_strtoul (ptr, &ptr, 0);                 -> str = ".10000.salt.hash"
+  grub-core/kern/misc.c grub_strtoull: leading char '.' -> digit = '.'-'0' (wraps to a large unsigned) -> the
+  `digit > 9` branch breaks the loop with found == 0 -> grub_error (GRUB_ERR_BAD_NUMBER, "unrecognized number"),
+  returns 0. The caller's `if (grub_errno)` frees and returns the error. Old code advanced past the prefix
+  including the trailing '.', so the digits came first. Trace for "grub.pbkdf2.sha512.10000.AA.BB":
+  hash="sha512", ptr -> ".10000.AA.BB" -> failure. Every input fails, including the legacy format.
+  Effect (grub-core/normal/auth.c, is_authenticated): returns 1 only if `superusers` is unset or an authenticated
+  registered user is in the userlist/superusers; the failed password_pbkdf2 never registers the user, so
+  grub_auth_check_authentication cannot succeed -> fails closed: protected entries, editing and CLI are locked
+  out for everyone (lockout of the superuser, no bypass).
+
+Issue 2 (digest unused)
+  check_password: `md` computed, only tested for NULL. grub_crypto_pbkdf2 (GRUB_MD_SHA512, ...) unchanged.
+  Result: for hash != sha512 the derived key differs from pass->expected -> "Authentication error" for a correct
+  password. For sha512 it still works (once issue 1 is fixed).
+
+Issue 3 (leaks)
+  - grub_strndup failure: `return grub_errno;` without grub_free (pass).
+  - `ptro = pass->salt = grub_malloc (...)` failure: frees pass only (hash leaked).
+  - salt hex error: frees salt and pass (hash leaked).
+  - grub_auth_register_authentication failure: frees pass only (hash, salt, expected leaked; the latter two
+    pre-existing).
+  Success path keeps everything referenced from the registered authentication (never freed on module unload,
+  pre-existing).
+
+Checked and fine: mkpasswd side - `grub_gcry_init_all ()` added before `grub_crypto_lookup_md_by_name`; result
+buffer grows by strlen (hashname) and the separator '.' is covered by the existing XXXXXXXXXXXXXXXXXXX slack;
+`md == NULL` in check_password denies access (fails closed).
+Other MRs in batch touching these files: none.

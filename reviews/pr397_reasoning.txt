@@ -1,0 +1,57 @@
+MR !397 reasoning (pr397, base origin/master, 2 commits: 950d34a78 cbfs detection, b2cffb1ad fmap).
+
+Touched: grub-core/fs/cbfs.c (cbfsdisk open/read, init_cbfsdisk), grub-core/partmap/fmap.c (new),
+include/grub/coreboot/lbio.h, grub-core/Makefile.am, grub-core/Makefile.core.def.
+
+Issue 1: boot_media_size byte swap
+  lbio.h: struct grub_linuxbios_table_boot_media { u64 fmap_offset, cbfs_offset, cbfs_size, boot_media_size; }.
+  init_cbfsdisk(): ALIGN_UP (grub_be_to_cpu32 (ctxt.boot_media->boot_media_size), 512).
+  grub_be_to_cpu32 takes grub_uint32_t, so the u64 is truncated to its low word and then swapped on LE hosts.
+  Example: 0x0000000001000000 (16 MiB) -> low word 0x01000000 -> swapped 0x00000001 -> ALIGN_UP -> 512.
+  The CBFS header branch right below uses be_to_cpu32 on head->romsize, which is correct there (CBFS headers are
+  big-endian); this is the copy-paste origin. Endianness of table fields: kern/coreboot/mmap.c and cbtable.c
+  consume mem regions and LINK pointers (*(grub_uint64_t *)(table_item + 1)) without swapping, and the same
+  patch reads fmap_offset (same struct) unswapped. So the swap is inconsistent within one struct.
+  Consequence chain: singleton.size = 512, host_base = 4 GiB - 512, total_sectors = 1. cbfs_mount and the FMAP
+  header read (offset typically far beyond 512) fail with out-of-range. Only the BOOT_MEDIA-without-SPI path.
+  Same swap on arm coreboot (LE); BOOT_MEDIA-without-SPI_FLASH plausibly common there (not verifiable).
+  Not verified: what coreboot writes into boot_media_size on real boards (not in the tree).
+
+Issue 2: arm coreboot x86 memory-map assumptions
+  cbfs.c guard now includes defined (GRUB_MACHINE_COREBOOT); configure.ac:273 defines it for every coreboot
+  platform incl. arm. kern/coreboot/cbtable.c is built for `coreboot` (both), arm cbtable.c provides
+  grub_linuxbios_get_tables. In init_cbfsdisk(): has_coreboot is set by the first table item; with neither
+  SPI_FLASH nor BOOT_MEDIA it executes the 0xfffffffc read unconditionally (no arch ifdef). Old code never ran
+  on arm. Whether real arm coreboot boards omit both tags: not verifiable from the tree. Hedged accordingly.
+  Also the BOOT_MEDIA branch and the legacy branch both set singleton.host_base = 0x100000000 - size (x86 ROM
+  placement); grub_cbfsdisk_read() memcpy's from host_base + offset, so on arm any partition probe/ls of cbfsdisk
+  copies from that address (mapped or not: not verifiable).
+
+Issue 3: cbfsdisk_open
+  grub_strcmp (name, "cbfsdisk") && cbfsdisk_size > 0 -> error only if name differs AND size > 0.
+  Size 0 reachable: spi->flash_size == 0 (no validation) or boot_media_size == 0 (ALIGN_UP(0) == 0); both still
+  reach grub_disk_dev_register(). kern/disk.c:262 prepends (dev->next = list; list = dev) so if cbfs.mod is loaded after
+  the disk drivers (insmod/autoload; load order not verified), cbfsdisk sits first in grub_disk_dev_list.
+  grub_disk_open() (kern/disk.c:333-341) takes the
+  first dev whose disk_open returns 0, clearing only UNKNOWN_DEVICE errors: hd0, cd0, any name opens as a 0-sector
+  cbfsdisk and shadows all disks. Reachability thin (zero size needed).
+  Also: non-coreboot x86 has no LBIO table -> has_coreboot 0 -> never registered (old code probed 0xfffffffc).
+
+Checked and fine:
+  - grub_cbfsdisk_read(): hole handling: next = -1 as grub_off_t; for no later window next - off is huge and
+    grub_min picks size; memset 0xff. Window copy: reg_offset < window size so to_read > 0, loop terminates.
+    Disk reads are bounded by total_sectors in grub_disk_read.
+  - singleton window: flash_base 0, host_base = 4 GiB - size truncated to u32 (size <= 16 MiB in the legacy path
+    guard `ptr < 0xff000000`), consistent with the old cbfsdisk_addr.
+  - Non-coreboot x86 (pc/efi/...): cbfs now calls grub_linuxbios_table_iterate, provided by the `cbtable` module
+    (Makefile.core.def:757-766, enabled for those platforms); module dependency resolves by symbol. With no
+    LBIO table has_coreboot stays 0 and nothing registers, which changes the old behaviour of probing 0xfffffffc
+    on non-coreboot x86 (intended).
+  - fmap.c: struct sizes (header 56, entry 42 packed) match FMAP 1.1; nareas bounded by u16; each entry read via
+    grub_disk_read so out-of-range ends in an error; end computed in u64; part.len may be odd for unaligned regions
+    (TODO in code). Non-cbfs disks return an error that grub_partition_iterate clears (kern/partition.c).
+    Recursion via part_iterate re-enters the iterate with disk->partition set; the header read is then relative
+    to the sub-partition and fails validation. Fine.
+  - Makefile.core.def: multiple `enable` lines OR together (cbtable module shows the pattern), so part_fmap is built
+    for x86 and all coreboot.
+Other MRs in the batch touching these functions: none noticed.

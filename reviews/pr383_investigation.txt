@@ -1,0 +1,77 @@
+MR !383 investigation (11 commits, ~8,300-line diff, branch rebased: two-dot == three-dot, 8307 lines)
+
+Phase 0: sanity-scan clean (only benign hits: RFC links, an RFC 9980 fingerprint constant in a test, key-handling
+words in the generator scripts and docs). Commit messages carry "Assisted-by" trailers only; no injection.
+
+1. v4/v6 signature hashing (grub_verify_signature_init / grub_verify_signature_real)
+   - v4 hashed part = version(1)+type/algo/hash(3)+count(2) = 6 octets + hashed subpackets; v6 count is 4 octets, so
+     8 + hashed. The trailer is version, 0xff, 4-octet length of that. Both match RFC 9580 section 5.2.4.
+   - v6 salt is read after the hash prefix and before the signature material; its length must equal the per-hash
+     value in pgp_hashes[] (SHA-256/224/SHA3-256: 16, SHA-384: 24, SHA-512/SHA3-512: 32); the check short-circuits
+     before the read, so salt[32] cannot overflow. SHA-1/RIPEMD-160 have 0 and are refused for v6; MD5 refused for all.
+   - pgp_hashes[] is indexed by OpenPGP IDs (largest index 14); `h >= ARRAY_SIZE` is checked first.
+   - Error paths: init clears ctxt first, frees `hashed`/`unhashed` on failure and NULLs `hashed`; callers
+     (grub_pubkey_init, grub_verify_signature) free ctxt / close sig without double frees. hash_context is only
+     allocated at the end, so close_real is safe on every failure.
+   - Version/algorithm cross-checks: sk->version != ctxt->v fails; is_pkalgo_compatible() allows only equal algorithms
+     or RSA vs RSA-Sign-Only, so a DSA signature naming an RSA key (the old NULL-MPI sexp case) is rejected before
+     any sexp is built. Failure paths with grub_errno == 0 are turned into "bad signature" at the fail label.
+
+2. Key loading (grub_load_public_key)
+   - v6: material_len is read from the packet and must equal len - 10 (version, time, algo, 4-octet length), with
+     the `len < hdr_len` guard before the subtraction, so no unsigned wrap. v4: len > 65535 refused because the
+     fingerprint covers a 2-octet length.
+   - Unsupported algorithm/version combinations are skipped by seeking to `pend`; the later checks are only reached
+     for supported ones, so pkalgos[pk] is always a valid entry.
+   - Fingerprints: SHA-1 over 0x99+len16+body (v4), SHA-256 over 0x9b+len32+body (v6); context buffer sized for the
+     larger of the two. v6 key ID = first 8 octets, v4 = last 8; get_subkey_keyid() and the Issuer / Issuer
+     Fingerprint parsing use the same convention (ptr+2 for v6, ptr+2+12 for v4).
+   - Composite material length is validated against eddsa_pub_len + mldsa_pub_len (1984 / 2649) before the
+     grub_malloc; the generic MPI loop is skipped (nmpipub == 0) and the v6 "MPIs fill the material" check passes
+     because material_read == material_len. sk is freed through free_subkey on every failure (material freed too).
+   - pgp.mod now references the SHA-256 spec symbol directly (GRUB_MD_SHA256), a new load-time dependency next to
+     SHA-1; the docs mention the module list for core.img.
+
+3. Composite verification (verify_composite)
+   - Component layout: Ed25519 pub 32 / sig 64, ML-DSA-65 pub 1952 / sig 3309; Ed448 pub 57 / sig 114, ML-DSA-87
+     pub 2592 / sig 4627. eddsa_sig is split in halves for (r, s). sig_material is read as exactly sig_len octets
+     (short file -> failure), key material length re-checked at verify time.
+   - Both components must pass (`||` chain, any non-zero return jumps to `out` with err = BAD_SIGNATURE); sexps are
+     released on all paths. ML-DSA uses the existing raw_verify with ctx NULL (empty context; same call as
+     appendedsig/pk.c). Digest shorter than 32 octets (SHA-224) is refused for composite algorithms.
+   - Native EdDSA algorithms (27/28) are not in pkalgos[], so a plain Ed25519/Ed448 signature, even from the composite
+     key's EdDSA secret, never verifies; the tests cover this with the key trusted.
+   - EdDSA component uses (data (flags eddsa) (hash-algo sha512|shake256) (value digest)), the same shape as the
+     RFC 8032 vectors in eddsa_sexp_test. Whether the spec's PureEdDSA-over-digest reading matches RFC 9980 text
+     was not checked against the RFC (not fetched); the sq-made vectors in the tests are the evidence the authors rely
+     on.
+
+4. distrust / trust / list_trusted
+   - distrust joins arguments, drops spaces, lowercases, strips one leading "0x", and needs >= 8 hex digits.
+     is_keyid_match: v6 compares the prefix of the hex fingerprint, v4 the suffix; `id_len > hex_len` returns early
+     so `hex + hex_len - id_len` cannot underflow. Two different fingerprints matching -> error, nothing removed.
+   - Removal loop uses `*pkey = next` after free_pk, removing every trusted file holding the key; no use after free
+     (next saved before free).
+   - trust fails (and frees) when no supported key remains; GRUB_MOD_INIT grub_fatal()s for an embedded key file with
+     none. This is a documented behaviour change (previously an empty entry was added).
+
+5. libgcrypt ECC import (not built here)
+   - 22_ecc.patch hunks match the vendored upstream lines (log_fatal sites in mpi/ec.c, ecc-curves.c, ecc-eddsa.c,
+     ecc-misc.c, src/context.c; getenv GCRYPT_BARRETT). log_bug() maps to _gcry_log_bug -> grub_fatal, as does
+     _gcry_fatal_error; these only fire on internal inconsistencies, not on signature contents.
+   - ASM_DISABLED: ec-internal.h turns the _gcry_mpi_ec_nistNNN_mod symbols into NULL, so leaving ec-nist.c out of
+     the module is consistent with ec.c's field_table.
+   - _gcry_mpi_const() now initialises constants lazily instead of log_bug(); _gcry_mpi_init is guarded against
+     re-run. _gcry_mpi_get_const() added as upstream's visibility.c is not imported.
+   - The import_gcry.py skip list for sign/keygen/self-test code was extended; the generated tree is not in the
+     repository, so its effect (and linkage) is left to CI.
+
+6. Tests
+   - signature_test: new do_cmd() with message check; v6, composite-65, composite-87 and distrust cases register
+     and unregister their procfs entries; existing DSA/RSA/Sequoia/secret-key expectations are untouched.
+   - eddsa_sexp_test: RFC 8032 vectors; MAX_SIG_LEN 114, MAX_MSG_LEN 64 cover the largest (SHA(abc), 64 octets).
+     Registered in Makefile.core.def and functional_test.c. Generators are only run by hand (EXTRA_DIST).
+   - Test vectors/generators were not executed (no build allowed); correctness of the vectors is not verified.
+
+Other MRs in the batch touching the same files: only Makefile.core.def is touched by pr397, pr394, pr381, pr344,
+pr343 and pr33 (different hunks); no other MR touches pgp.c or the libgcrypt patches.

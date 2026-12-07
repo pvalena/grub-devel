@@ -1,0 +1,99 @@
+MR !344 - Optional support for GRUB modules written in Rust - re-review (12 commits, ~3,800 diff lines)
+
+Round-1 findings are kept in pr344_reasoning.txt unchanged (that is the record of the two issues). This file is the
+verification trail for the current branch.  Everything below was read through rtb at branch pr344.
+
+Phase 0: sanity scan of origin/master..pr344 clean (only "Build/CI files changed" and GPL/doc URLs flagged, expected);
+commit messages read afterwards, nothing off.  The branch is rebased.
+
+== Old -> new commit map (old objects still resolve with rtb rev; content compared with rtb diff X^ X) ==
+ de7c545b4 -> 2d8ea5101  build: Add optional support for modules written in Rust
+ 90870461b -> 172838d39  rust: Add the grub crate with bindings to the GRUB kernel
+ 359de3598 -> 78df88c9c  hello_rust: Add an example module written in Rust and a test
+ a18877e0a -> 2e599d8e5  docs: Document Rust modules
+ 69a3bd915 -> d7a0d7e55  build: Support Rust code in the host tools
+ 35cec25ff -> d179e15fd  emu: Support Rust modules on x86_64
+ bd9138568 -> 60b6e0da3  build: Add new gitignore and generate Rust editor support
+ 65cfe319e -> d7e805d2b  CI: Build and test Rust modules
+ (new)        14640c5e5  build: Support Rust modules on RISC-V, LoongArch and x86_64-xen
+ (new)        af36516af  build: Support Rust modules on ARM and PowerPC
+ (new)        6dba0b1db  build: Support Rust modules on MIPS and SPARC64
+ (new)        a67be1c33  rust: Add debug output and formatted error messages
+No commit was dropped.  Besides the four new commits, seven of the eight old ones changed (changed diff lines per pair
+excluding index/hunk headers: build 62, grub crate 556, hello_rust 45, docs 35, host tools 203, emu 70, gitignore 5);
+only 65cfe319e -> d7e805d2b (CI) is identical.  The grub-crate commit was reworked most:
+the C part of a module (hello_rust.c, include/grub/rust.h, GRUB_RUST_MODULE/GRUB_RUST_COMMAND) is gone; grub::module!
+now emits the license and entry points and grub::command! emits the command.lst marker (section.rs, new).
+
+== Round-1 issues against current source ==
+Issue 1 (UTF-8 split across grub_xputs() calls):
+- console.rs Writer::write_str() now calls CBuf::push_str(), which cuts at a char boundary (is_char_boundary loop, at
+  most 3 bytes back) and returns the tail; the loop flushes and continues.  After flush() clear() resets `truncated`,
+  so the tail is appended; progress is guaranteed because a character is at most 4 bytes and the buffer holds 127.
+  Worked example from round 1 (n1..n4 + 'e-acute' at offsets 126-127): remaining() after 126 bytes is 1, cut backs up
+  from 127 to 126, the 2-byte character moves to the next chunk.  Fixed.
+- err.rs Error::raise(): the message buffer is CBuf<GRUB_MAX_ERRMSG> and is truncated to 255 - prefix, where
+  prefix = file.len() + len(":rust:") + decimal_digits(line) + 1, matching grub_error() in kern/err.c (snprintf of
+  "%s:%s:%d:" into grub_errmsg[256], then grub_vsnprintf (grub_errmsg + m, 256 - m)).  CBuf::truncate() backs up over
+  0b10xxxxxx bytes, so the cut is on a character boundary.  `file` is a CBuf<64> and the prefix uses its truncated
+  length, which is what is passed to C.  Fixed for Error::new() and for the new Error::from_args().
+Issue 2 (--enable-rust only failed when both halves were excused): configure.ac now has
+  `test x"$enable_rust" = xyes && test x"$rust_target_excuse" != x` -> AC_MSG_ERROR; host-tool Rust is "used when
+  possible" (rust_util_excuse only turns off enable_rust_util).  Fixed.  README/docs describe it.
+
+== New and reworked code ==
+grub::module! / section.rs / dl.rs
+- License: "LICENSE=" + literal + NUL in `.module_license` (to_array with the exact length including the NUL), and
+  check_license() accepts GPLv3+, GPLv3, GPLv2+, the set grub_dl_check_license() accepts.  Compile time only.
+- grub_mod_init/fini: redefine-sym of grub_rust_module_init/fini; the symbols stay LOCAL after `-G` (keep only the
+  builtin entry points global), like the static GRUB_MOD_INIT in C; dl.c finds them by name in the symbol table.
+- Builtin entry points (grub_<crate>_init/fini) exist only under cfg(any(grub_util, grub_platform = "emu")) and are
+  kept by -u (RUST_LINK_BUILTIN: emu in grub-core/Makefile.am, host tools in Makefile.am).  genemuinit.sh finds them
+  with nm on the .module files; the host tools get the names through <library>_RUST_MODULES into *_init.lst.
+- State::init discards an Err and leaves grub_errno set (documented).
+grub::command! / CommandSpec
+- Marker: `.ascii "COMMAND_LIST_MARKER(\"name\")\n"` in `.grub_markers` (non-alloc, `.pushsection ...,%progbits`),
+  extracted with objcopy -O binary after --set-section-flags alloc,load,contents, then removed.  The sed in
+  grub-core/Makefile.am (`/COMMAND_LIST_MARKER *( *"/` and the LOCKDOWN variant) matches both.  Marker names are
+  restricted by check_marker_name() (printable ASCII, no space, quote, backslash, braces).  Two command!() uses in
+  one crate are in separate block scopes, so the `mod __grub_command_marker` items do not clash.
+- lockdown = true calls grub_register_command_lockdown() (kern/command.c): under lockdown it registers the stub
+  grub_cmd_lockdown, which ignores `data`; Command::register then sets data = handler on that command, never used.
+  The declaration is in grub_extern!, so it gets the ABI of the target (stdcall/regparm on i386).
+gentpl.py / Makefile.rust: pure-Rust modules (no C sources) return before the C marker rule; name.marker is built
+  from name.rust.markers; with C sources both are concatenated.  RUST_CHECK / RUST_OBJCOPY_FLAGS /
+  RUST_CRATE_FLAGS are defined as empty or `:` in Makefile.am (host tools), so the recipe lines are valid there.
+Platform mappings (14640c5e5, af36516af, 6dba0b1db), checked against configure.ac in context:
+- riscv64/riscv32/loongarch64/x86_64-xen: flags follow the C flags (code model from TARGET_CFLAGS, small model on
+  LoongArch because the loader lacks CALL36).  `x86_64-*` comment now says efi and xen.
+- arm-*: architecture from __ARM_ARCH of TARGET_CC (7-9 and 10-99 -> thumbv7a-none-eabi, 5/6 -> armv5te), `.ARM.exidx*`
+  removed with a quoted glob so the shell does not expand it.  The build emits a clear excuse for other values.
+- powerpc: hard-float Rust target, conf/rust-check-fp.sh runs on every module object.  It matches mnemonics starting
+  with lf/stf/f/mffs/mtfs/mcrfs in `objdump -d` output (awk on the third tab field).  TARGET_OBJDUMP comes from
+  AC_CHECK_TOOL, which leaves the variable empty when not found (autoconf programs.m4 here: `$1="$3"`), so the
+  `test x"$TARGET_OBJDUMP" = x` excuse works.
+- mips/mipsel/sparc64: custom target JSONs (MIPS II soft-float noabicalls; sparc64 soft-float, large model),
+  -Zunstable-options and `-Zcrate-attr=feature(asm_experimental_arch)` only for module crates (the only asm is
+  global_asm! in command!, which expands in the module crate; the grub crate has none).  The JSON target is probed
+  with `rustc --print cfg --target` under RUSTC_BOOTSTRAP=1 and gives an excuse (so a configure error) if refused.
+- CI: build.sh enables Rust for everything but ia64; the Windows jobs use build-windows.sh/create-artifacts.sh without
+  --enable-rust.  There is no i386-emu job, so the `*-emu` excuse for non-x86_64 cannot trigger a configure failure.
+Debug output and formatted errors (a67be1c33)
+- grub_debug_enabled / grub_real_dprintf are EXPORT_FUNC in misc.h with the declared signatures; the Rust prototype is
+  variadic "C" and always passes one "%s".  grub_real_dprintf prints "file:function:line:condition: ", which is what
+  the test normalizer strips (`^.*:rust_hello: `).  The message is formatted only after grub_debug_enabled() is true.
+- "name too long: 34 bytes, at most 32": ThisNameIsLongerThanThirtyTwoBytes is 34 bytes (counted).
+- Messages of 255 bytes or more lose their trailing "\n" because CBuf stops appending once something was cut off.
+  panic.rs has the same pattern (grub_fatal text of 255+ bytes loses "\n").  Hygiene only, not an issue.
+- NUL bytes: push_bytes() skips NULs, but push_str() counts them in `cut` (min(len, remaining)).  With an empty
+  buffer and >= 127 leading NULs (e.g. println!("{}x", grub::text::lossy(&[0u8; 128]))) nothing is stored, the tail
+  sets `truncated`, Writer::write_str() sees buf.is_empty() and returns Ok: the rest of that print, including "x" and
+  the newline, is dropped.  The "not possible with 128 bytes" comment misses this.  Error::new()/from_args() behave
+  alike (truncated message).  No in-tree caller passes such data (hello_rust prints CStr data), so an observation.
+  Fix: check that push_str() made progress, or skip NULs before computing `cut`.
+
+== Not verified (no build, run or fetch this round) ==
+rustc behaviour (that #[used] keeps `.module_license` through `ld -r --gc-sections`, the custom MIPS/SPARC target
+specifications and LLVM options, `-Zcrate-attr`, thumbv7a-none-eabi availability), QEMU runs and size claims in the
+commit messages, the CI image tag, the AArch64 LDST* relocations and the module verifier's reaction to them.
+Other MRs touching the same code: none noticed in this batch.

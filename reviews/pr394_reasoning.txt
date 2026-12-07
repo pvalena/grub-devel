@@ -1,0 +1,70 @@
+MR !394 reasoning
+
+Scope: 3 commits, 1899-line diff (identical two-dot and three-dot, branch is rebased). Phase 0 scan clean (only
+licence-header URLs; build files touched are the expected platform-rename ones). Commit messages are plain.
+Commit 1 adds malta next to qemu_mips, commit 2 removes qemu_mips, commit 3 renames CI/docs and test leftovers.
+No remaining `qemu_mips` / `QEMU_MIPS` string in the pr394 tree (`rtb grep`).
+
+Issue 1 (grub-shell.in), read with `rtb cat tests/util/grub-shell.in --ref pr394`:
+  line 116-122:  mips-malta)   boot=malta ...   (mipsel-malta) sets boot=mipsel_malta)
+  line 429:      [ "$dev" = "mips_malta" ] -> boot=mips_malta (the --boot option)
+  line 600:      if [ x$boot = xmips_malta ]; then bootdev="-kernel ${rom_directory}/mips-malta.elf"
+`boot` is compared only against exact strings at lines 543-600 (hd, cd, fd, qemu, mipsel_malta, mipsel_fulong2e,
+mips_malta, coreboot, net, emu). `malta` matches none, so for `mips-malta` `bootdev` is empty and QEMU is launched
+without `-kernel`. The old code
+set `boot=mips_qemu` and tested `xmips_qemu`; the rename in commit 1 changed one side only. Consumers: every test
+that runs grub-shell on mips-malta and does not exit 77 first (the cd/fd/hd/net boot tests and file_filter_test
+are skipped as "Flash targets"; which of the remaining tests reach grub-shell was not traced). Attributable to
+commit 1; present in the final tree. Test-only, no effect on installed binaries.
+
+Observations (traced, not promoted to issues):
+a) Unreachable duplicate case labels `mips*-malta` in ahci_test, ehci_test, ohci_test, uhci_test: shell `case`
+   takes the first match, so "Not supported yet" never runs. The remaining first comment ("no USB on ... malta
+   platforms") is also stale since malta is in the `usb` group (gentpl.py: pci = x86 + loongson + malta).
+b) DMA: with malta in the `pci` group, ahci/ohci/uhci/ehci/nvme-style drivers call grub_dma_get_phys() and
+   grub_dma_get_virt() from `grub-core/bus/pci.c`. Only MIPS_LOONGSON has a masked variant; on malta the generic
+   branch returns `(grub_uint32_t) ch`, a cached KSEG0 (0x80xxxxxx) address, as bus address. Whether Malta's
+   GT-64120 maps RAM at bus address 0 (so the 0x80000000 bit would be wrong) is not in the tree, so not verified.
+   The MR's own tests mark these as unsupported, hence an observation. `grub-install` for malta still selects
+   "native" (pata, ahci, ohci, uhci, ehci, usbms), which are now built (previously not built at all for
+   qemu_mips, which was outside the pci group).
+c) `grub-core/kern/mips/malta/init.c`: `grub_arch_memsize = 128 MiB` and cpuclock 300 MHz are constants, so
+   QEMU started with less RAM than 128 MiB would fault; `probe_mem()` is dead; `grub_boot_init()` and the
+   keyboard/VGA init are commented out. The `keylayouts` module is enabled for malta although no at_keyboard/
+   ps2 driver is built for it.
+d) `Makefile.am`: the `BOOTCHECKS` assignment for qemu_mips was deleted, but `bootcheck-linux-mips` and
+   `bootcheck-linux-mipsel` targets remain; malta has no bootcheck.
+e) `configure.ac`: malta is added to the "need build-time grub-mkfont / unifont" checks. Malta has no video
+   or font in the kernel any more, so `--target=mips*-malta` fails configure without freetype/unifont (CI
+   presumably has both); not verified that no malta path needs the font.
+f) `grub-core/disk/pata.c`: the `qemu_mips` identity `grub_ata_to_cpu16` is gone, so on big-endian malta the
+   16-bit PIO data is now byte-swapped via le_to_cpu. Correct only if Malta's PCI/ISA window returns the bytes in
+   wire order; not verified (the test comment "Test fails even though ata works" in pata_test.in may relate).
+g) Big-endian PCI config access in `malta/pci.c` (cfg_addr/cfg_data at 0xbbe00cf8/cfc, sub-word access via
+   pointer offsets) assumes the GT-64120 byte-swap setting; not verified. Commit message says the port "probably
+   doesn't work on real malta".
+h) The Linux loader on malta follows the generic path (argc/argv, envp = NULL); whether a Malta Linux kernel
+   needs `memsize` in envp is not verified.
+
+i) Removal leftovers: grub-shell.in lines 428/430 still map `mips_qemu`/`mipsel_qemu` to boot values nothing
+   consumes; ohci_test.in:29 still says "qemu-mips"; configure.ac:2304-2391 error texts still say "qemu, coreboot
+   and loongson ports". The loader on malta also puts the initrd in argv (rd_start/rd_size) as the generic path.
+
+Checked and fine:
+- gentpl.py groups (mips, cmos, pci, terminfoinkernel), configure.ac conditional/CPPFLAGS/link address,
+  Makefile.core.def kernel file list, `cs5536` module enabled for malta (pata.c refers to GRUB_CS5536_PCIID and
+  needs it), `boot` module enabled for malta (grub_boot_init is no longer called from the kernel).
+- KERNEL_HEADER_FILES for malta omits include/grub/pci.h and loader.h, but `machine/pci.h` includes
+  `grub/pci.h`, and symlist.h / kernel_syms.lst are generated from cpp output (`gensymlist.sh`, Makefile.am
+  `kernel_syms.lst`), which follows nested includes, so the pci exports still appear; loader.h symbols come from
+  the `boot` module as on mips_arc. genmoddep.awk would otherwise abort on undefined symbols.
+- linux.c after the `#ifdef` removal: preprocessor blocks balance, `linux_argc/argv_off/rd_*` unconditional,
+  `params` local used for grub_verify_string(); initrd path unchanged for non-malta.
+- mkimage.c: IMAGE_QEMU_MIPS_FLASH enumerator and its two switch cases removed together, no leftover users;
+  malta ELF entries reuse the Loongson decompressor offsets as qemu_mips did; grub-install.c switch lists updated in
+  every place; enum values appended before MAX (designated-initialiser tables, no ordering dependence).
+- Malta reboot: SOFTRES write of 0x42 at 0xbf000500 and PIIX4 power-off sequence (pciid 0x71138086, PM base
+  0x7000, SLP_EN 0x2000 at 0xb8000000 + 0x7004) are consistent with the Malta/QEMU layout; mips io.h takes
+  (value, port) so argument order is right.
+
+Cross-MR: no other MR in this batch was noticed touching the same functions.

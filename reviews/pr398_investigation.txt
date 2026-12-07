@@ -1,0 +1,21 @@
+MR !398 - verification trail (branch pr398, grub-core/partmap/bsdlabel.c)
+
+bsdlabel_partition_map_iterate (plain "bsd" map): new block runs only when disk->partition->partmap is "gpt".
+  Entry located via part->offset (sector of entries array) and part->index (byte offset) set in gpt.c at
+  part.offset = entries / part.index = last_offset; read with disk->partition = part->parent (NULL for top-level),
+  then restored. Read failure clears errno and skips the check (falls through to old behaviour). OpenBSD type ->
+  "no embedding supported", so the nested bogus bsd label under an OpenBSD GPT partition is no longer enumerated;
+  other GPT types (e.g. FreeBSD) behave as before.
+netopenbsdlabel_partition_map_iterate: guard extended to "gpt" parents. grub_partition_msdos_iterate on a GPT
+  disk returns BAD_PART_TABLE ("dummy mbr", msdos.c lines 150/308). For type OPENBSD only, errno is cleared and
+  grub_gpt_partition_map_iterate (exported, declared in gpt_partition.h) is run with check_gpt_openbsd, which
+  re-reads the entry type and calls the shared iterate_netopenbsd_subpart (refactored out of check_msdos,
+  identical logic: iterate_real at partition->start + 1, count++ and stop on success, BAD_PART_TABLE swallowed,
+  other errors printed). part->start is already in 512 B units (shifted by sector_log), dsk->partition is NULL at
+  top level so the read is absolute, like the MBR path.
+  Error flow: msdos BAD_PART_TABLE -> errno cleared; other msdos errors returned unchanged; count == 0 ->
+  "no bsdlabel found". A netbsd map on a GPT disk now returns "no bsdlabel found" instead of "dummy mbr" (same
+  error class). A hybrid MBR where msdos iteration succeeds but finds no OpenBSD type never reaches GPT (by design).
+Module deps: part_bsd now references grub_gpt_partition_map_iterate (part_gpt); moddep is derived from undefined
+  symbols, as for grub_partition_msdos_iterate already.
+Other MRs in batch: none touch these files.

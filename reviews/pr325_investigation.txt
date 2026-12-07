@@ -1,0 +1,37 @@
+MR !325 - re-review investigation (branch pr325, base origin/master, 5 commits)
+
+Phase 0: sanity-scan.sh over origin/master..pr325: the only hits were the GNULIB_REVISION hashes, a base64 alphabet
+constant in a vendored gnulib patch and the build files touched by the gnulib bump (Makefile.am, configure.ac,
+conf/*, gensymlist.sh), all expected for this MR. Commit messages and diff read afterwards: intent matches content.
+Two-dot and three-dot diffs are both 684 lines (rebased). Sources read with rtb cat --ref pr325. Nothing fetched,
+built or run this round; the earlier rounds' fetches (see pr325_reasoning.txt) were not repeated, and the gnulib
+`#error "Please include config.h first."` text is relied on from that round, not re-verified.
+
+Commit mapping (old hashes from the prior round verified with rtb rev; +/- lines compared per commit)
+  626c5e1a0 -> 8b0ce066f  extended (below)
+  cd89b5285 -> e31424149  identical
+  c18d27e52 -> 6c6f71265  identical
+  de28783bb -> 87086c0cb  identical
+  5254b667a -> c0f6b842d  identical (commit 5 incl. conf/Makefile.extra-dist, bootstrap.conf, configure.ac, patches)
+No commit dropped, split or added.
+
+Commit 1 (8b0ce066f): all files of the old commit 1 are still there (osdep/unix/sleep.c, tests/cmp, date, example,
+printf, tpcm unit tests, tests/lib/unit_test.c, tests/priority_queue_unit_test.cc). New: osdep/basic/platform.c,
+osdep/basic/journaled_fs.c, osdep/linux/journaled_fs.c get `#include <config.h>` before their other includes.
+
+Prior issue (osdep/basic/platform.c includes libc headers before config.h): re-verified in current source.
+  osdep/basic/platform.c lines 19-21: `#include <config.h>`, blank, `#include <grub/util/install.h>`. config.h is now
+  the first include of the translation unit: osdep/platform.c has no includes of its own and selects basic/platform.c
+  in its final #else (non-Linux, non-MinGW/Cygwin, non-AROS), so install.h's <sys/types.h>/<stdio.h> see config.h
+  first. Same shape as linux/platform.c and unix/platform.c. FIXED.
+  osdep/basic/journaled_fs.c has the same install.h-first shape and is reached through osdep/journaled_fs.c on
+  non-Linux hosts; it now starts with <config.h> too.
+  osdep/linux/journaled_fs.c is compiled on Linux through osdep/journaled_fs.c; <config.h> first is the convention
+  the other host files follow and is harmless (config.h is idempotent in host builds). The commit message does not
+  mention this file.
+
+Commit 2-5: line-identical to the prior round, so the prior round's analysis (pr325_reasoning.txt, per-commit
+notes) stands as written. Commit 5 still drops only the four patches that conf/Makefile.extra-dist no longer lists.
+
+Observation A from the prior round (reed_solomon.c: <assert.h> before config.h) is unchanged and still harmless for
+the reason given there. Not built on a non-Linux host; CI and the gnulib wrappers on such hosts not verified.

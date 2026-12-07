@@ -1,0 +1,65 @@
+MR !33 reasoning (pr33, base origin/master, 1 commit ef13f3d30).
+Touched: grub-core/commands/x86_64/lspaging.c (new), grub-core/commands/arm64/lspaging.c (new),
+grub-core/Makefile.core.def (module lspaging, enable arm64_efi + x86_64_efi).
+
+== Standalone walk trace (both archs share the driver loop) ==
+Loop: for (cur = 0; cur < 0x7fffffffffff; cur = next) { lx = baddr; try levels with shift 39, 30, 21, 12 }.
+process_level(): entry = ((u64 *) lx)[(cur >> shift) & 0x1ff]; if the entry is a table, lx = entry & 0xfffffffff000
+and return false (descend); otherwise classify (unmapped / identity / non-identity), set
+next = ((cur >> shift) + 1) << shift, and on a type change print the previous run [start, cur) and restart the run.
+Examples traced (x86_64):
+ - Empty PML4 slot 0 (cur = 0): entry & 1 == 0 -> UNMAPPED, next = 1 << 39. start_type already UNMAPPED, no print.
+ - PML4[0] present -> descend; PDPT[0] has PS (0x80) set (1 GiB page, base 0): cur & mask = 0 == entry & mask
+   -> IDENTITY, next = 1 GiB. Type changed UNMAPPED->IDENTITY at cur == 0: print suppressed by `cur_address != 0`,
+   run start = 0. Next iteration cur = 0x40000000, PDPT[1] same -> no print, run continues.
+ - First non-present PDPT slot at cur = 0x100000000: type change IDENTITY->UNMAPPED, prints
+   "00000000-100000000: identity". Correct (end exclusive).
+ - 4 KiB leaf (shift 12): `offset != 12` skips the PS test, so bit 7 (PAT at PTE level) is not misread as PS.
+ - cur is always aligned to the size of the entry that covers it (it advances by exact entry sizes from 0), so the
+   identity compare `entry & m == cur & m` is exact for 4 KiB pages. For 2 MiB / 1 GiB pages bit 12 of the entry
+   is PAT, bits 13..20/29 are reserved zero: PAT=1 would make an identity page report non-identity (minor).
+ - Termination: last page below the limit is 0x7ffffffff000; next = 0x800000000000 ends the loop, final print uses
+   cur = 0x800000000000. Correct for 4-level paging, whose lower canonical half ends there. LA57 (CR4.LA57) would
+   make the top level PML5; not handled (UEFI does not normally enable it; not verifiable from the tree).
+ - Cost: every iteration restarts at the root; huge unmapped areas skip at PML4 granularity. Fine.
+Examples traced (arm64, 4 KiB granule, T0SZ 16):
+ - desc & 3: 0/2 invalid -> UNMAPPED; 1 block (valid at levels 1,2); 3 table at levels 0-2, page at level 3.
+   case 3 with offset != 12 descends; at offset 12 falls through to the leaf classification. Correct.
+   0b01 at level 0 / level 3 is reserved in the architecture but classified as mapped (minor).
+ - TG0 = TCR_EL1[15:14]; nonzero means 16K/64K -> rejected; correct. baddr = TTBR0 & 0xfffffffffffe drops CnP and the
+   ASID in bits 63:48; sufficient for 4 KiB-aligned tables.
+ - D128 gate: ID_AA64MMFR3_EL1[3:0] (TCRX) then TCR2_EL1 bit 5. The bit position and the assembler's acceptance of the
+   `id_aa64mmfr3_el1` mnemonic with the project's -march were not verified (the TCR2 read already uses the raw
+   s3_0_c2_c0_3 encoding; the ID register would be more portable as s3_0_c0_c7_3).
+
+== Issue 1: arm64 range and root size ==
+ t0sz >= 25 is rejected, i.e. accepted T0SZ is 0..24, but 4 KiB-granule start level 0 with fewer than 512
+ entries applies to T0SZ 17..24 (VA = 64 - T0SZ bits; level 0 index = VA bits [47:39], so 2^(VA-39) entries; 40-bit VA
+ = 2 entries). The walk always indexes 0..511 up to 0x7fffffffffff, which exceeds 2^(64-T0SZ) for T0SZ >= 17 and
+ reads beyond the root table; stray "table" descriptors would be followed as pointers. For T0SZ 16 the walk ends at
+ 2^47 while TTBR0 spans 2^48. T0SZ < 16 needs LVA/LPA2 and is not supported either (no check on DS).
+ Fix: limit = 1ULL << (64 - t0sz) and a root index mask of (1 << (64 - t0sz - 39)) - 1 (capped 0x1ff).
+ T0SZ 12-15 (52-bit VA, LPA2/LVA, level -1 walk) also pass the t0sz >= 25 check and are walked as 4-level.
+ Not verified against the Arm ARM text; firmware using these values not verifiable from the tree.
+ TCR_EL1.EPD0 (bit 7, TTBR0 walks disabled) is not checked either (observation).
+
+== Issue 2: EL ==
+ Concrete path: entered at EL2 (reported common for arm64 UEFI; not verifiable from the tree) -> TCR_EL1/TTBR0_EL1
+ are not the active regime -> stale/zero values -> arbitrary baddr dereference.
+ grep for CurrentEL in the tree: no hits. The code reads TCR_EL1 / TTBR0_EL1 unconditionally. At EL2 (E2H=0) the
+ hypervisor-level regime uses TCR_EL2/TTBR0_EL2; EL1 registers are readable but unrelated to the active tables.
+ Consequence: wrong printout, or a bogus baddr dereference. Depends on the firmware's entry level.
+
+== Observation (was Issue 3, demoted): CR3 ==
+ `baddr = cr3` (no mask) then `((u64 *) lx)[idx]` on the first level only; deeper levels use `& 0xfffffffffffff000`-
+ style masks (`0xfffffffff000`). Architecturally CR3[11:0] = PCID (PCIDE=1) or PWT/PCD (bits 3-4), bit 63 = no-flush.
+ Needs CR3 with PWT/PCD/PCID bits, which UEFI normally does not set: no realistic failing input, so an
+ observation. Fix: mask.
+
+== Other checks ==
+ - `bool`: grub/types.h includes <stdbool.h>. `%lx` / `%ld` with grub_uint64_t: LP64 targets (x86_64, arm64), OK.
+ - Includes (mm, normal, charset, efi) unused; hygiene. The commands are not lockdown-registered; they take no
+   arguments (argc/args unused), read only page-table memory reachable from CR3/TTBR0 and expose layout comparable to
+   lsefimmap, which is also unrestricted. Not a capability gain.
+ - Makefile.core.def: per-platform `x86_64_efi = ...` / `arm64_efi = ...` sources with two `enable` lines (OR).
+Other MRs in the batch touching these files: none noticed.

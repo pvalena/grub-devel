@@ -1,0 +1,25 @@
+MR !381 investigation (clean)
+
+OHCI parse_halt case 9: `grub_ohci_transfer` sets `buffer_end = buffer + size - 1` (ohci.c:651/657) for
+non-empty TDs and 0 for empty ones. The OHCI spec defines BufferEnd as the address of the last byte, and
+CurrentBufferPointer as the next byte to transfer, so untransferred = BE - CBP + 1; the old formula over-counted
+by one. A zero-length TD (buffer_end = 0, buffer = 0) cannot retire with an underrun, so the new `+ 1` cannot
+wrap `actual` for it. Multi-TD bulk: `preceding` still added. (Spec text from memory, not fetched.)
+
+Attach hook: `grub_usb_devs[i] = dev` (usbhub.c:107) precedes `grub_usb_device_attach` (119), so the
+`grub_usb_iterate` run at module init sees the device being attached; the `attached` flag stops double attach
+by the class hooks. devid hooks run before class hooks; the devid iterate helper mirrors the class one
+(configcnt check, configuration 0 only). Unregister is a plain list remove.
+
+ch341.c: modelled on ftdi.c. configure() rejects unsupported speed/parity/stop/word-length before storing the
+config; real_config() only runs with a valid divisor. Register layout (0x1312 divisor pair, 0x2518 LCR pair, 0xa4
+inverted modem lines) is the layout the Linux ch341 driver uses as far as I remember (not fetched or verified).
+fetch(): returns buffered bytes first, so the background transfer (which copies into `port->buf` in
+`grub_usb_bulk_finish_readwrite`, buffer 64 bytes, read size 32) never overwrites unread data;
+GRUB_USB_ERR_WAIT keeps the transfer, any other result releases it (check_transfer frees it) and rx->transfer is
+cleared. fini() unlinks and frees the rx entry; `grub_serial_unregister` calls fini on detach and on
+`grub_serial_unregister_driver` in module fini. OHCI `cancel_transfer` does not free the grub_usb_transfer or
+DMA chunk (same as usb_keyboard), so a detach with a pending read leaks them.
+
+Module wiring: Makefile.core.def entry mirrors ftdi/pl2303 (enable = usb); autoload on class 0xff added next
+to the other serial modules; texi node and menu entry present and consistent with the code (8N1/2, 2400-230400).

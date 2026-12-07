@@ -1,0 +1,37 @@
+MR !393 reasoning
+
+Issue 1 (mkimage off-by-one), read from `rtb cat util/grub-mkimagexx.c --ref pr393`:
+  for (k = j, rel2 = (Elf_Rela *) ((char *) r - r_size); k > 0; k--, rel2 = rel2 - r_size)
+Iteration 1: rel2 -> relocation j-1, k == j. Iteration m: rel2 -> j-m, k == j-m+1. So rel2 is always index k-1.
+The GOT branch does `rel2_off = got_offsets[k]`. got_offsets[idx] is written only when relocation idx is
+R_RISCV_GOT_HI20 (`got_offset = got_offsets[j] = gpptr - target`), so got_offsets[k] is the slot of the
+relocation after rel2. Example: GOT_HI20 at n, PCREL_LO12_I at n+1 (as gcc emits for
+`auipc a0,%got_pcrel_hi(sym); ld a0,%pcrel_lo(1b)(a0)`): the match is rel2 = n, k = n+1, read got_offsets[n+1]
+= uninitialised xmalloc memory (the LO12 entry never writes it). `off` and the patched `ld` immediate are
+garbage. Only the relative `auipc` half is correct. The `end of loop` check `k == 0` is unaffected.
+The in-kernel version (`riscv/dl.c`) uses `rel2ctr = relctr - 1`, decremented with rel2, which is correct.
+
+Issue 2 (EFI mem attrs): `rtb cat grub-core/kern/dl.c --ref pr393` lines 696-720 still read
+`#if !defined (__i386__) && !defined (__x86_64__) && !defined(__riscv) && !defined (__loongarch__)` around the
+tgaddr/tgsz protect block; the MR edited the three similar conditions in `grub_dl_load_segments()` but not this
+one. The block sets GRUB_MEM_ATTR_R|X and clears W on [min(tramp,got), max(trampptr,gotptr)). It only bites on EFI when
+EFI_MEMORY_ATTRIBUTE_PROTOCOL exists and firmware leaves loader data non-executable: `grub_update_mem_attrs()`
+(kern/efi/mm.c) returns success without doing anything when the protocol is missing (all memory RWX). Practical
+trigger: a call/branch whose target is out of direct range, so make_jump_offset() emits a trampoline. Firmware
+behaviour is not verifiable from the tree, hence the hedge.
+
+Cross-MR: `rtb diff origin/master..pr390` adds `case R_RISCV_ALIGN:` in riscv/dl.c (master 329-334) and
+mkimagexx relocate_addrs / translate_relocation_pe (1560, 1974); this MR's hunks are elsewhere, so they are
+disjoint. master's module verifier already lists R_RISCV_ALIGN (riscv64 line 194, now 188), so this MR does not
+newly whitelist it and does not depend on pr390.
+ELF32 observation: in the non-ELF64 branch `gpptr` is `grub_uint32_t *` (mkimagexx.c:878) while the GOT_HI20 case
+(line 1494) assigns `grub_host_to_target64 (sym_addr)`, so only the low word of the 64-bit swapped value is stored. On a
+little-endian
+host that is the correct low 32 bits; it is wrong only on a big-endian build host (it should be
+grub_host_to_target32), and only if riscv32 objects carry GOT_HI20 (configure.ac forces -fPIC only for riscv64).
+
+Checked and fine: trampoline template encoding (auipc t0,0 = 0x297; ld t0,16(t0) = 0x0102b283; c.jr t0 = 0x8282;
+call_address at offset 16); tramp/GOT sizing counts every candidate relocation so tramp/GOT pointer writes stay
+inside the allocation; `got_values` freed on every return path in `riscv/dl.c`; GOT_HI20/LO12 pairing in
+`riscv/dl.c` indexes with `rel2ctr`; mkimage layout and `create_u64_fixups` cover the GOT; verifier second list
+(local-only) mechanism already exists (x86_64) and symbols for PCREL_LO12 are local labels.

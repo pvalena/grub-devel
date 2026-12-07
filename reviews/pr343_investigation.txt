@@ -1,0 +1,34 @@
+MR !343 re-review - verification trail (2 commits: e1e3bd95e, 0629115f8; previously a0b5d49f7, 172f85bc4)
+The earlier findings are kept in pr343_reasoning.txt (they described the previous round, now fixed).
+
+Phase 0: sanity-scan.sh origin/master...pr343 ./grub: no injection/payload matches (only strtok_r "token" lines
+matched the credentials pattern). Commit messages and code match the stated purpose.
+Branch is not rebased: merge-base diff 1,376 lines vs two-dot 3,267. Reviewed the merge-base diff.
+Commit list (fresh, origin/master..pr343): 2 commits. Old hashes still resolve (rtb rev).
+
+Old -> new mapping (rtb diff OLD^ OLD vs NEW^ NEW, added/removed lines compared ignoring indentation):
+  a0b5d49f7 -> e1e3bd95e: differences are (a) raid_parent_disk() 'p' strip now requires a digit before it,
+     (b) add_multiple_fc_bootdevices() and nvram_ofpath_for_disk() test "!*ofpath" and free the empty string,
+     (c) grub_install_register_ieee1275() also routes "vfc-client" OF paths to add_multiple_fc_bootdevices(),
+     (d) re-indentation of untouched lines is gone/changed.
+  172f85bc4 -> 0629115f8: same logic; only whitespace differs in the grub-install.c peer block.
+No commit dropped.
+
+Prior issue 1 (raid_parent_disk, platform.c:383-417), re-verified in current source:
+  "sdp1": not a /sys/block entry; digits stripped, end at 'p'; end[-1] is 'd' (not a digit) so no strip;
+  end != last char, result strndup "sdp" -- correct. "sdap1" -> "sdap", "vdap1" -> "vdap".
+  "nvme4n1p5": digits stripped, end at 'p', end[-1] == '1', strip -> "nvme4n1". "mmcblk0p1" -> "mmcblk0",
+  "md127p1" -> "md127", "sda10" -> "sda". Whole disks still return NULL via the /sys/block check.
+Prior issue 2 (empty get_ofpathname result): nvram_ofpath_for_disk() now returns NULL for "" (no ":1" entry);
+  add_multiple_fc_bootdevices() skips "" and frees it; the duplicate/overflow paths free ofpath, seen[] entries
+  freed at the end. No leak or double free found.
+vfc-client addition (platform.c:1606): same handling as "fibre-channel"; add_multiple_fc_bootdevices() returns NULL
+  when nothing found and the original boot_device is kept.
+
+Interplay with MR !357: is_prep_empty() is gone from origin/master (rtb grep finds it only on pr343:
+util/grub-install.c:762, 1902, 1938). The MR's peer loop (line 1938) calls it, so after rebase the call and the
+"not empty, skipping" warning must go; the result is that a PReP-typed peer is overwritten without an emptiness
+check, the same as the primary partition on master. The wrong-peer risk of the old Issue 1 no longer exists.
+
+Not changed / unchanged observations: whole-disk md members are dropped (raid_parent_disk NULL -> continue);
+peer_grub_dev from grub_util_get_grub_dev() is not freed; three near-duplicate sysfs walks.
