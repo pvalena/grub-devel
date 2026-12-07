@@ -193,7 +193,7 @@ space-separated `prNN` list and note which are re-reviews.
 > `reviews/prNN_reasoning.txt`, linked from the .md. If large/complex CLEAN (new module,
 > crypto, page-table/MMU math, multi-file refactor, hundreds of lines):
 > `reviews/prNN_investigation.txt`, .md "Additional findings" trimmed to 3-6 lines linking
-> it. Small/simple clean reviews need neither. (5) 120-char width; GitLab URLs
+> it. Small/simple clean reviews need neither. (5) 120-char width (fix with `helpers/wrap120.py`); GitLab URLs
 > (`https://gitlab.freedesktop.org/pvalena/grub/-/blob/main/reviews/...`), never github. (6)
 > Give complex MRs standalone depth (trace concrete examples, edge cases, ordering). (7)
 > Classify per FACTS "Classifying findings": trace the consumers before calling anything

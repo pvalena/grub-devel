@@ -80,8 +80,9 @@ where they differ. If neither covers a step, say so in your return message rathe
   real issue whether or not it is listed. (It is the GRUB extension of the global `bug-patterns` skill;
   append a recurring new pattern to it.)
 - Artifacts go in `reviews/` only. 120-char max line width — except the single "For more details, see
-  [...](URL)" line, whose URL is not rendered: leave it unwrapped (the linter exempts it). GitLab URLs only,
-  never github.
+  [...](URL)" line, whose URL is not rendered: leave it unwrapped (the linter exempts it). When the linter
+  reports long lines, run `helpers/wrap120.py <files>` (`-n` = dry-run diff) and re-read the result; it
+  leaves code blocks/tables/headings to you. GitLab URLs only, never github.
 - Obfuscate email addresses in any public-facing text (` at `, ` dot `).
 
 ## Classifying findings (issue vs observation)

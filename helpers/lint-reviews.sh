@@ -86,7 +86,7 @@ for raw in "$@"; do
     [ -f "$f" ] || continue
     n=$(awk -v w="$MAXW" 'length > w && !/^For more details.*\(https?:\/\// {c++} END {print c+0}' "$f")
     if [ "$n" -gt 0 ]; then
-      err "$(basename "$f"): $n line(s) over $MAXW chars -> awk 'length>$MAXW' reviews/$(basename "$f")"
+      err "$(basename "$f"): $n line(s) over $MAXW chars -> helpers/wrap120.py reviews/$(basename "$f")"
     else
       ok "$(basename "$f"): width ok"
     fi
