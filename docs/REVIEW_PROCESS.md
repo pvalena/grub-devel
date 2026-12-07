@@ -19,6 +19,7 @@ to the owning document. Read this first to understand the system; read the point
 | Read-only source access (`rtb`) | global `review-toolbox` skill |
 | Pre-finalization lint (width, links, header, section-length, companion-file rules) | `helpers/lint-reviews.sh` |
 | Final batch check (per-review summary + the lint above) | `helpers/review-done.sh` |
+| 120-char width over docs and the whole review corpus | `helpers/check_format.sh` |
 
 If a fact appears both here and in one of these, the other document wins — this file should describe
 *shape and rationale*, never the authoritative value.

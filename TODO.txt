@@ -1,7 +1,5 @@
 - cd XYZ is no longer necessary, because you're (and agents never switching into a different directory
 	please make sure that this is followed
 
-- 120-char-check should be a script (no manual check required); verify and document
-
 - looks like you were using some script to wrap around reviews to 120 chars. save it into helpers/
     and make it reusable -- let's use it in the reviews if the linter reports >120chars

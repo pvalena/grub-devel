@@ -45,6 +45,8 @@ check_file() {
 echo "Core documentation:"
 check_file "CLAUDE.md"
 check_file "MEMORY.md"
+check_file "FACTS.md"
+check_file "HANDOVER.md"
 echo ""
 
 # Check docs/
@@ -56,51 +58,27 @@ for file in docs/*.md; do
 done
 echo ""
 
-# Check reviews/
-echo "Review files (.md):"
-review_count=0
-review_violations=0
-
-for file in reviews/*.md; do
-    if [ -f "$file" ]; then
-        ((review_count++))
-        if ! awk "$LONG {exit 1}" "$file"; then
-            ((review_violations++))
-        fi
+# Review artifacts: per-glob count of non-compliant files
+check_group() {
+    local label=$1 glob=$2 count=0 bad=0 file
+    echo "$label:"
+    for file in $glob; do
+        [ -f "$file" ] || continue
+        ((count++))
+        awk "$LONG {exit 1}" "$file" || ((bad++))
+    done
+    if [ "$bad" -eq 0 ]; then
+        echo -e "${GREEN}✓ All $count files compliant${NC}"
+    else
+        echo -e "${RED}✗ $bad of $count files have violations${NC}"
+        echo "  Run: helpers/lint-reviews.sh <id> (per review), or: awk 'length > $MAX_WIDTH' FILE"
+        ((files_with_violations+=bad))
     fi
-done
-
-if [ "$review_violations" -eq 0 ]; then
-    echo -e "${GREEN}✓ All $review_count review files compliant${NC}"
-else
-    echo -e "${RED}✗ $review_violations of $review_count review files have violations${NC}"
-    echo "  Run: for f in reviews/*.md; do awk 'length > $MAX_WIDTH {print FILENAME \":\" NR}' \"\$f\"; done"
-    ((files_with_violations+=review_violations))
-fi
-echo ""
-
-# Check reasoning files
-echo "Reasoning files (_reasoning.txt):"
-reasoning_count=0
-reasoning_violations=0
-
-for file in reviews/*_reasoning.txt; do
-    if [ -f "$file" ]; then
-        ((reasoning_count++))
-        if ! awk "$LONG {exit 1}" "$file"; then
-            ((reasoning_violations++))
-        fi
-    fi
-done
-
-if [ "$reasoning_violations" -eq 0 ]; then
-    echo -e "${GREEN}✓ All $reasoning_count reasoning files compliant${NC}"
-else
-    echo -e "${RED}✗ $reasoning_violations of $reasoning_count reasoning files have violations${NC}"
-    echo "  Run: for f in reviews/*_reasoning.txt; do awk 'length > $MAX_WIDTH {print FILENAME \":\" NR}' \"\$f\"; done"
-    ((files_with_violations+=reasoning_violations))
-fi
-echo ""
+    echo ""
+}
+check_group "Review files (.md)" "reviews/*.md"
+check_group "Reasoning files (_reasoning.txt)" "reviews/*_reasoning.txt"
+check_group "Investigation files (_investigation.txt)" "reviews/*_investigation.txt"
 
 # Summary
 echo "=== Summary ==="

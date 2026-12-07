@@ -77,6 +77,7 @@ by this script, never by this session.
   guards + subsystem map); consult in Phase 1, append to when new patterns are found
 
 **Helpers**:
+- `helpers/check_format.sh` - 120-char check over CLAUDE/MEMORY/FACTS/HANDOVER, docs/ and all review artifacts
 - `helpers/review-check.sh [N ...]` - Batch pre-flight: new/re-review, branch present, commits, rebase check
 - `helpers/lint-reviews.sh prNN [...]` - Pre-finalization checks for new reviews (Phase 5)
 - `helpers/review-done.sh [N ...]` - Orchestrator's final batch check: per-review summary, then the linter
@@ -227,7 +228,8 @@ helpers/verify_docs.sh
 1. **Quality over quantity** - Zero false positives
 2. **Verify every bug** - Read actual code, not just diffs
 3. **Completeness mandatory** - All commits must be reviewed
-4. **120 char limit** - All documentation files
+4. **120 char limit** - All documentation files; checked by script, never by hand: `helpers/lint-reviews.sh`
+   (new reviews, FAIL) and `helpers/check_format.sh` (docs + whole review corpus)
 
 ---
 
