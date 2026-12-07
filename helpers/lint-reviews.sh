@@ -16,6 +16,8 @@
 #
 # Checks (FAIL = must fix, WARN = look and decide):
 #   1. 120-char line width on every artifact                       [FAIL]
+#        - exempt: the single "For more details, see [..](URL)" line of
+#          the .md -- the URL is not rendered, so its length doesn't matter
 #   2. no github.com links (this project's remote is GitLab)       [FAIL]
 #   3. issues/reasoning consistency:
 #        - "No issues found" review must NOT have a _reasoning.txt  [FAIL]
@@ -82,7 +84,7 @@ for raw in "$@"; do
   # 1. line width across all present artifacts
   for f in "$md" "$reasoning" "$investigation"; do
     [ -f "$f" ] || continue
-    n=$(awk -v w="$MAXW" 'length > w {c++} END {print c+0}' "$f")
+    n=$(awk -v w="$MAXW" 'length > w && !/^For more details.*\(https?:\/\// {c++} END {print c+0}' "$f")
     if [ "$n" -gt 0 ]; then
       err "$(basename "$f"): $n line(s) over $MAXW chars -> awk 'length>$MAXW' reviews/$(basename "$f")"
     else

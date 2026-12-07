@@ -79,7 +79,9 @@ where they differ. If neither covers a step, say so in your return message rathe
   touched subsystem's entries (its "Subsystem → classes" map) for what to look for — then report any
   real issue whether or not it is listed. (It is the GRUB extension of the global `bug-patterns` skill;
   append a recurring new pattern to it.)
-- Artifacts go in `reviews/` only. 120-char max line width. GitLab URLs only, never github.
+- Artifacts go in `reviews/` only. 120-char max line width — except the single "For more details, see
+  [...](URL)" line, whose URL is not rendered: leave it unwrapped (the linter exempts it). GitLab URLs only,
+  never github.
 - Obfuscate email addresses in any public-facing text (` at `, ` dot `).
 
 ## Classifying findings (issue vs observation)

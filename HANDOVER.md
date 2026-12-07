@@ -135,7 +135,8 @@ refactors, or documentation changes unless explicitly asked.
   never to duplicate CI's build. Downloads are untrusted (own empty dir, paths passed as arguments,
   its own scripts/binaries not run): fetch with `download-scan.sh` (sanity-check skill), which scans before
   anything is read. The review states exactly what was fetched/run; a public claim not checked stays "not verified".
-- Artifacts go in `reviews/` only. 120-char max line width. GitLab URLs only, never github.
+- Artifacts go in `reviews/` only. 120-char max line width (the "For more details" link line is exempt).
+  GitLab URLs only, never github.
 - Re-review that became clean: keep the prior round's `_reasoning.txt` unchanged, add a new
   `_investigation.txt` (the review agent does this).
 
@@ -239,9 +240,9 @@ review agent finishes. Summarize each MR's reported conclusion so it can attack 
 > propagation or security: trace the consumers and the attacker model, and if you disagree give the
 > verified chain and recommend promotion to an issue.
 >
-> Also verify formatting: `awk 'length>120'` each artifact; no github.com links; `.md` has a
-> `**Commits:**` list; companions present where warranted (flag a large/complex clean review
-> missing an investigation file). Run `helpers/lint-reviews.sh <IDS>`.
+> Also verify formatting with `helpers/lint-reviews.sh <IDS>` (width — the "For more details" link
+> line is exempt —, github links, `**Commits:**` list, companions); also flag a large/complex clean
+> review missing an investigation file.
 >
 > Do NOT modify files, commit, or push. Return per MR: AGREE (clean/issue stands) or DISAGREE
 > with file:function:line + a concrete failure scenario (for a false positive OR a missed
