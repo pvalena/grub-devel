@@ -130,6 +130,7 @@ refactors, or documentation changes unless explicitly asked.
   code with raw git in any form (`git -C grub …`, `cd grub && git show/log/diff … | sed/head`);
   existence probes use `rtb rev <ref|hash>` too — no raw git at all.
 - **Never** commit, push, modify `grub/`, or edit `data/new.txt`.
+- **Never `cd`** (you or any agent): commands run from the repo root with repo-relative paths (FACTS).
 - **Scratch access is allowed only when required to complete the review** (agents; full rule in
   `FACTS.md`): `/tmp`, downloading a needed source (e.g. from github), running `patch`/a compile —
   never to duplicate CI's build. Downloads are untrusted (own empty dir, paths passed as arguments,
@@ -244,7 +245,7 @@ review agent finishes. Summarize each MR's reported conclusion so it can attack 
 > line is exempt —, github links, `**Commits:**` list, companions); also flag a large/complex clean
 > review missing an investigation file.
 >
-> Do NOT modify files, commit, or push. Return per MR: AGREE (clean/issue stands) or DISAGREE
+> Do not `cd`. Do NOT modify files, commit, or push. Return per MR: AGREE (clean/issue stands) or DISAGREE
 > with file:function:line + a concrete failure scenario (for a false positive OR a missed
 > bug), plus the linter result and any formatting/companion gaps.
 

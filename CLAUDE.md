@@ -110,7 +110,7 @@ Before marking branches as duplicates, always document explicit reasons and veri
 
 ### grub/
 - Git repository with all branch commits
-- **IMPORTANT**: Must `cd grub/` to access branches
+- **IMPORTANT**: never `cd` into it (or anywhere); read branches via `rtb` from the repo root
 - **Base commit**: c160b58610879a52d959db21b9cae98af5fd095f
 - **DO NOT MODIFY** - analysis only
 

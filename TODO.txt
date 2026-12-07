@@ -1,2 +1,0 @@
-- cd XYZ is no longer necessary, because you're (and agents never switching into a different directory
-	please make sure that this is followed

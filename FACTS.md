@@ -48,6 +48,9 @@ where they differ. If neither covers a step, say so in your return message rathe
   git directly to read code in ANY form — not `git -C grub …`, not `cd grub && git show/log/diff …`,
   not `git … | sed/head/grep`. Use `rtb cat/log/diff/grep/messages` for every inspection, and
   `rtb rev <ref|hash>` to check that a branch or an old commit exists. No raw git at all.
+- **Never `cd`.** Run every command from the repo root with repo-relative paths (`rtb …`, `helpers/…`,
+  `reviews/…`); for scratch work pass absolute `/tmp/…` paths as arguments. A `cd` persists between Bash
+  calls and silently breaks the relative paths of every later command.
 - **Scratch access (`/tmp`, downloads, `patch`/compile) only when REQUIRED to complete the
   review.** If a finding cannot be established from the tree via `rtb` (e.g. a vendored-upstream
   bump whose content is not in the repo), you may use `/tmp`, download the needed source (e.g. from
