@@ -31,8 +31,8 @@ where they differ. If neither covers a step, say so in your return message rathe
   Read source: `rtb cat <path> --ref prNN` (add `--lines A,B` or `--grep P --ctx N`).
   View the diff: `rtb diff --ref origin/master..prNN` (add `--grep`/`-- pathspec` to focus).
 - **Un-rebased branch check (do it first).** Compare `rtb diff --ref origin/master..prNN | wc -l` with
-  `rtb diff --ref origin/master...prNN | wc -l`. If the two-dot diff is far larger (pr218: 39,344 vs 245
-  lines) the branch is not rebased: review it regardless, as it would land on master — the MR's own
+  `rtb diff --ref origin/master...prNN | wc -l`. If they differ at all (pr218: 39,344 vs 245 lines; pr343:
+  3,267 vs 1,376) the branch is not rebased: review it regardless, as it would land on master — the MR's own
   changes, i.e. the merge-base diff (`origin/master...prNN`, three dots) — and assume the conflicts do
   not affect the MR itself. Add one short line to the `.md` summary (below the title), e.g. "Note: the
   branch is not rebased on current master; reviewed as the MR's own changes (merge-base diff).", and

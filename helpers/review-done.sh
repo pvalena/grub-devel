@@ -36,14 +36,15 @@ for id in "${ids[@]}"; do
     printf '%-14s %s\n' "$id" "MISSING reviews/$id.md"
     continue
   fi
-  issues=$(grep -c '^### Issue ' "$md")
+  # every '### ' heading under '## Issues Found' (both '### Issue N:' and '### N.' styles)
+  issues=$(awk '/^## Issues Found/{p=1; next} /^## /{p=0} p && /^### /' "$md" | wc -l)
   commits=$(awk '/^\*\*Commits:\*\*/{p=1; next} /^## /{p=0} p && /^[0-9]+\. /' "$md" | wc -l)
   files=""
   [ -f "$REVIEWS/${id}_reasoning.txt" ] && files+="R"
   [ -f "$REVIEWS/${id}_investigation.txt" ] && files+="I"
   if grep -qiE '^[[:space:]]*No issues found\.?[[:space:]]*$' "$md"; then
     verdict=CLEAN
-    [ "$issues" -gt 0 ] && verdict="CLEAN?? ($issues '### Issue' headings)"
+    [ "$issues" -gt 0 ] && verdict="CLEAN?? ($issues issue headings)"
   else
     verdict="ISSUES($issues)"
   fi

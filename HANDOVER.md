@@ -49,7 +49,7 @@ refactors, or documentation changes unless explicitly asked.
    sizes. Act on it:
    - **MISSING** is an operator problem (`checkout-new.sh` aborts on the first failure): leave that
      MR out of the batch and flag it in the report — don't review a stale or absent branch;
-   - **NOT-REBASED** (two-dot diff far larger than three-dot; pr218: 39,344 vs 245 lines): the agents
+   - **NOT-REBASED** (two-dot and three-dot diffs differ; pr218: 39,344 vs 245 lines): the agents
      review it regardless, as the MR's own changes (merge-base / three-dot diff), the `.md` carries a
      one-line note, and the batch report says so — tell the agent, so no bogus whole-tree diff reaches it;
    - the commit count and three-dot size drive the grouping in step 3.
