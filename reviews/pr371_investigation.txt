@@ -1,0 +1,46 @@
+Investigation trail for MR !371 (loader/arm64/xen_boot.c, 4 commits, 372-line diff, branch rebased: two-dot and
+three-dot diffs are both 372 lines).
+
+Phase 0: sanity-scan of origin/master..pr371 clean; commit messages plain descriptions of the code changes.
+
+1. Ownership (32cf2211c)
+- Before: xen_boot_binary_load() freed the binary on some errors, and callers freed again via
+  single_binary_unload()/all_binaries_unload(). A failing hypervisor command also ran all_binaries_unload() on the
+  previous hypervisor before grub_loader_unset().
+- After: the load function never frees; callers' `fail:` label calls single_binary_unload() once. The binary is
+  linked (module: grub_list_push; hypervisor: xen_hypervisor = binary) only after grub_file_close() succeeds.
+  all_binaries_unload() removes list entries before freeing, and sets xen_hypervisor = NULL. The `loaded` flag is
+  replaced by `xen_hypervisor != NULL`; the only readers were grub_cmd_xen_module and the hypervisor fail path.
+- Module ref count trace (my_mod): first load ref=1 (loader set). Second hypervisor load: ref=2, grub_loader_unset()
+  -> xen_unload -> unref=1, success keeps 1; failure after unset unrefs to 0 and no loader is set (correct).
+  Failure before unset (bad header, bad alignment): ref 2 -> 1, old hypervisor stays loaded and usable (was
+  previously torn down by all_binaries_unload()).
+- File close on failure saves/restores grub_errno via grub_error_save/load (present in include/grub/misc.h).
+- single_binary_unload(NULL) is a no-op; `start` is only non-zero after a successful allocation, and cmdline only
+  after grub_zalloc, so partial binaries free correctly. Both `is_hypervisor` and `if (size > 0)` conditions are gone;
+  a zero-length file still allocates one page (size 0 + align) and frees with the recorded page count.
+
+2. Command line errors (3de7d31d6)
+- grub_create_loader_cmdline() result is returned; the old code ignored it and cleared grub_errno at the end, so a
+  GRUB_VERIFY_KERNEL_CMDLINE rejection still left the kernel loadable. Callers assign grub_errno = result, so the
+  error reaches the shell and the fail label.
+
+3. Size checks (43439be5a)
+- grub_file_size() == GRUB_FILE_SIZE_UNKNOWN (all ones) rejected; > GRUB_SSIZE_MAX rejected so the grub_file_read()
+  return value cast `(grub_ssize_t) binary->size` cannot go negative.
+- grub_add(size, align) and ALIGN_UP_OVF(allocation_size, GRUB_EFI_PAGE_SIZE) (macro requires power-of-two, 4096
+  is) catch wrap on 32 and 64 bit. pages = allocation_size / 4096 stored in binary->pages and used in
+  grub_efi_free_pages(), which grub_efi_drop_alloc() cross-checks against the recorded count (grub_fatal on
+  mismatch); both now use the identical value.
+- grub_efi_allocate_any_pages() sets grub_errno (OUT_OF_MEMORY) on every NULL return (kern/efi/mm.c), so `return
+  grub_errno` is non-zero there.
+- Read target is ALIGN_UP(start, align) with `size` bytes; start is page-aligned so the rounding adds < align bytes
+  and the allocation of size + align (rounded up) covers it.
+
+4. Alignment (83e604328)
+- align = section_alignment (32-bit PE field); rejected if 0 or not a power of two, before grub_loader_unset(), so
+  the later ALIGN_UP in xen_boot_address_align (align != 0 branch) is well defined. Large powers of two (2^31) are
+  handled by the add-overflow check or an allocation failure.
+
+Other: <grub/safemath.h> include moved up (order only). Per-commit intermediate compile state not built (CI does).
+Not verified: runtime behavior on arm64/EFI hardware.

@@ -1,0 +1,91 @@
+Investigation trail for MR !402 (lib/cmdline: size checks), 2 commits, 692-line diff, rebased on origin/master.
+Phase 0 sanity scan: clean (only an existing GPL URL in the new test header). Source read via rtb at ref pr402.
+
+1. Core: grub-core/lib/cmdline.c
+-------------------------------
+arg_size_overflow(arg, &quoted, &size): quoted = strchr(arg, ' ') != NULL; size = strlen + (quoted ? 3 : 1) with
+grub_add overflow check. The old check_arg() added 2 once per argument with a space (has_space latch) plus 1, i.e.
+the same value as the new "+3" - sizing is unchanged for all inputs, only the overflow checking is new.
+
+grub_loader_cmdline_size(): sums len_i with grub_add (result variable aliases an operand; fine for
+__builtin_add_overflow and for the generic fallback in safemath.h). On overflow: grub_error(OUT_OF_RANGE), return 0.
+Non-error result is always >= 1 (argc 0 -> 1, each len_i >= 1), so 0 is an unambiguous error value.
+
+grub_create_loader_cmdline(): size is capacity including NUL.
+  - size == 0 -> error (cannot hold the NUL).
+  - each arg: len_i > size -> error, else size -= len_i, then writes quote? + chars + quote? and a space if not last.
+  Bytes written for arg i = len_i - 1 for the last arg and len_i for the others (the slot of len_i is the space), the
+  last arg's spare slot is the terminating NUL. Total written = sum(len_i) = required. So writing "*buf = 0" is
+  always in bounds when every check passed. argc 0 with size 1: loop skipped, "\0" written. No write precedes its
+  capacity check, so a failing call never writes past `size`.
+Concrete: {"quiet","splash"} -> 6 + 7 = 13 = strlen("quiet splash") + 1. size 12: arg1 ok (6 left), arg2 7 > 6 ->
+error. {"a",""} -> 2 + 1 = 3 = strlen("a ") + 1. {"", " a  b ", "c", ""} -> 1 + 9 + 2 + 1 = 13 =
+strlen(" \" a  b \" c ") + 1.
+Failure verification: error returns before grub_verify_string(), so a truncated string is never verified (old code
+broke out of the loop and verified the incomplete string).
+
+2. Callers (every user of both functions grepped at pr402)
+----------------------------------------------------------
+- loader/arm/linux.c: dl_ref moved after the argc check (old code leaked a ref on argc == 0). After
+  grub_loader_set(linux_boot, linux_unload) every failure goes to `unload:` -> grub_loader_unset() -> linux_unload()
+  (does dl_unref, frees linux_args). Verified in commands/boot.c that unset calls the unload hook and clears state.
+  The old code called grub_loader_unset() and then `goto fail` (dl_unref again) = double unref; fixed. The `fail:`
+  label is now used only before grub_loader_set (module ref still owned). alloc = size + 11 ("BOOT_IMAGE=" without NUL,
+  since the NUL is the cmdline's own); memcpy of 12 bytes fits because size >= 1.
+- loader/efi/linux.c: static cmdline_size removed (no other user, grep). default cmdline: same alloc scheme and
+  grub_add. DT-bootargs path (argc == 1): 11 + img + 1 + dt + 1 == dt + img + sizeof(LINUX_IMAGE) + 1 == old value;
+  now overflow-checked and dt_bootargs freed on the error. Caller's `fail:` frees linux_args when !loaded.
+- loader/arm64/xen_boot.c: cmdline_size is an int field -> size > GRUB_INT_MAX rejected; early `return`s leave the
+  binary to the caller, which calls single_binary_unload() when grub_errno != NONE (checked both callers, hypervisor
+  and module). cmdline is NULL at that point so nothing leaks.
+- loader/i386/multiboot_mbi.c, multiboot_mbi2.c: len was grub_ssize_t, now size_t. cmdline_size static is size_t;
+  per-module cmdline_size is int -> len > GRUB_INT_MAX rejected before any allocation (the call moved ahead of the
+  malloc of newmod, so nothing to free on the error). mbi1 init bound UINT_MAX-3 covers ALIGN_UP(.,4); mbi2 bound
+  UINT_MAX - sizeof(tag_string) - 7 covers tag->size (u32) and ALIGN_UP to 8. Module tag: sizeof(tag_module) + INT_MAX
+  stays below 2^32. total_modcmd is size_t.
+- loader/i386/xen.c grub_cmd_module: 0 -> goto fail (file closed, grub_errno returned). grub_cmd_xen (line 649) passes
+  sizeof(cmd_line) - 1 as capacity: a longer command line is now an error rather than truncated.
+- loader/mips/linux.c (QEMU only): old error path called grub_linux_unload() before the module was referenced
+  (unbalanced dl_unref) and ignored the return of grub_create_loader_cmdline(). New `fail:` frees params (static; NULL
+  because grub_loader_unset() ran earlier and the unload hook clears it), unloads the relocator (as the unload hook
+  does) and returns grub_errno. Non-QEMU branch untouched; the `fail` label is under the same #ifdef as its gotos.
+- loader/powerpc/ieee1275/linux.c, sparc64/ieee1275/linux.c: size now size_t, size == 0 and grub_add errors go to
+  `out:` where grub_errno != NONE triggers release_mem + dl_unref. create_loader_cmdline errors now also routed there
+  (return value was previously ignored). The grub_linux_load32/64 results are still not checked (pre-existing) but
+  grub_errno stays set and is handled at `out:`.
+- loader/i386/linux.c and i386/pc/linux.c (not changed): capacity maximal_cmdline_size - 11, buffer size
+  maximal_cmdline_size (+1 zalloc in i386/linux.c) - writes stay inside. User-visible change: over-long command lines
+  (256-byte limit for kernels without cmdline_size field) now fail the `linux` command instead of being cut at an
+  argument boundary. Both callers already `goto fail` on err.
+  Same for i386/xen.c grub_cmd_xen(): cmd_line is int8_t[GRUB_XEN_MAX_GUEST_CMDLINE = 1024], capacity passed is
+  sizeof - 1, so a command line over 1023 chars is now an error instead of truncated.
+  Hygiene: in i386/linux.c grub_cmd_linux(), linux_cmdline (zalloc maximal_cmdline_size + 1) is freed only in
+  grub_linux_unload() (line ~672); the `fail:` path does not free it and the loader is not yet set, so a failed
+  create_loader_cmdline() (now reachable with an over-long line) leaks it until overwritten by the next load. Other
+  late failures (e.g. premature EOF) already leak identically. Precondition: control of the command line
+  (grub.cfg / editor). Observation only.
+
+3. Test: grub-core/tests/loader_cmdline_test.c
+----------------------------------------------
+Registers a verifier counting KERNEL_CMDLINE verifications; for each case loops capacity 0..required+1 and checks:
+OUT_OF_RANGE and zero verifications below `required`; exact content and exactly one verification at/above; bytes at
+and past `size` stay 0x7f (guard). buf is 64 bytes, longest case needs 13+1, so the loop never exceeds the buffer.
+Expected strings re-derived by hand above (quoted, empty, mixed, tab: tab is not quoted, matching strchr(' ')).
+grub_errno is reset per iteration and at the end. Includes are sufficient (test.h pulls misc.h/dl.h; cmdline.h pulls
+verify.h). Makefile.core.def entry is a plain `common` module like exfctest. lib/cmdline.c lives in the `linux`
+module, so loader_cmdline_test depends on it through the module-dependency generation.
+functional_test.c: `if (!grub_dl_load ("loader_cmdline_test")) return grub_errno;` is stricter than its neighbours,
+which ignore load failures; if the module cannot load (e.g. `linux` module not built on a platform) the whole
+all_functional_test run aborts. Style inconsistency only, not a defect of the code under review. The test also
+assumes no registered verifier ahead of it rejects the string (tpm/tpcm verifiers are the only other
+verify_string implementations in the tree).
+
+4. Other observations
+---------------------
+- Pre-existing, unchanged: multiboot (mbi1) grub_multiboot_add_module() leaks newmod->cmdline and leaves
+  total_modcmd incremented on a verifier error (mbi2 frees cmdline); xen_boot_binary_load() ignores the verifier
+  result of grub_create_loader_cmdline() and clears grub_errno at the end.
+- Pre-existing: in both multiboot add_module functions total_modcmd is bumped before
+  grub_create_loader_cmdline() and not rolled back on failure.
+- Not examined: whether other open MRs touch lib/cmdline.c.
+Nothing built or run; no outside sources fetched.

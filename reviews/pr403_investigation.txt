@@ -1,0 +1,55 @@
+Investigation trail for MR !403 (clean, 8 commits, 676-line diff, based on origin/master; branch is rebased).
+
+Phase 0: sanity-scan.sh origin/master..pr403 clean (only hit: GPL boilerplate URL in the new test file;
+Makefile.core.def
+changed to register the test module). Commit messages read; nothing suspicious.
+
+Files: grub-core/loader/linux.c, include/grub/linux.h, grub-core/tests/linux_initrd_test.c, grub-core/Makefile.core.def,
+docs/grub.texi. No other MR in the batch (pr327 pr399 pr400 pr401 pr371 pr402) touches linux.c or linux.h.
+
+1. Directory tree (24b940f, bdb18c0)
+- Old insert_dir(): new node linked with n->next = *head (head = original root) and descent via root = &cur->next, so
+  every directory was a sibling of the first level; equal names under different parents were merged and missing
+  directory records were omitted. New: n->next = *root; *root = n; root = &cur->child. Correct tree walk.
+- Name compare now checks cur->len == ce - cb first, then memcmp over ce - cb bytes: no read past a shorter name.
+- Concrete trace, args a/b/x, a/b/y, c/b/z, a/bb/w: a, a/b, x | y (a, a/b exist) | c, c/b, z | a/bb, w. "a/bb" does
+  not match "a/b" (len 3 vs 2), "c/b" is a child of c, not of a. Matches the test's expected records.
+- dirs[] capacity = count of '/' in the (leading-slash-stripped) name. Each new directory consumes one distinct
+  terminating '/' (ce points at it), so ndirs <= capacity; "a//b" yields one record ("a"), as before.
+- Borrowed names: dir->name points into component->newc_name, which lives until grub_initrd_close(); root is freed
+  (free_dir) at the trailer, on success and on every failure path before close, so no dangling use.
+- Serialization: make_header(ptr, newc_name, dirs[j] + 1, 040777, 0) copies dirs[j] bytes and writes a NUL, i.e. the
+  same string the old strndup produced. Header sizing: newc_header_size(ce - name) equals old ALIGN_UP(len + 1 + 110,
+  4);
+  every record is a multiple of 4, so alignment before the next record is unchanged.
+- Sizing/load symmetry: both use "newc_name ? newc=1 : newc ? trailer". Old code skipped the trailer sizing for an
+  argument starting with "newc:" but lacking a second ':' while load added it (size/load mismatch); now consistent.
+
+2. Size checks (bf517ad)
+- newc_header_size: name_len + 1, namesize <= 0xffffffff (32-bit namesize field), sizeof(head) + namesize, ALIGN_UP_OVF;
+  all via grub_add/ALIGN_UP_OVF (safemath.h; ALIGN_UP_OVF writes res only to the pre-checked typeof(v)).
+- Per component: ALIGN_UP_OVF(size, 4) before each component; file size > GRUB_SSIZE_MAX rejected (also catches
+  GRUB_FILE_SIZE_UNKNOWN, which previously relied on the later add overflowing); newc files > 0xffffffff rejected
+  (filesize field); running total via grub_add. cursize in load is grub_ssize_t and equals component->size <= SSIZE_MAX.
+- nfiles++ now happens first, so the current zero-initialized component (newc_name, dirs, file == NULL) is covered by
+  close; close checks file != NULL before grub_file_close; grub_free(NULL) is fine. All failure paths (header size,
+  strndup, prepare_dirs, open) go through fail -> free_dir(root) -> close: no leak found.
+- On a prepare_dirs failure after partial linking, root nodes hold pointers into the name that close frees afterwards;
+  free_dir does not dereference name. OK.
+
+3. Error preservation (f68908e)
+- grub_error_save() copies errmsg/errno and clears grub_errno; the loop saves a file-close error only if none is held,
+  clears grub_errno each iteration, and grub_error_load() restores at the end; returns grub_errno. With no pending error
+  and no close error it returns GRUB_ERR_NONE. Second call: components == NULL -> returns grub_errno unchanged.
+- Callers (efi, i386, i386/pc, xen, ia64, mips, ppc, sparc, loader/linux.c itself) ignore the return value; the old
+  void signature is source-compatible with them. In load()'s fail path the original status/errno is returned.
+- init() failure now returns the close result, which is the failing error (preserved), not a later close error.
+
+4. Tests (0f8a488, 1a3d6dd, b165058) and docs (4e3c0ba)
+- Layout recomputed by hand: header 110 bytes; a=112, a/b=116, x=116 (name 6 -> 116), data 1 byte padded to 4; c=112,
+  c/b=116; a/bb=116; a/bb/w=120 (name "a/bb/w" is 6 chars + NUL = 7; 117 -> 120); TRAILER!!! =
+  124; offsets 0,112,228,348,468,580,696,816,932,1056,1184,1296,1412,1532 and total 1656 all match the test table.
+- Test closes twice (error-preservation check, then out:); second close is a no-op on components == NULL. procfs entry
+  is registered/unregistered; linux_initrd_test is loaded from tests/lib/functional_test.c (all_functional_test).
+- Not verified: the build and running the test (CI does that); the argv writability claim of the last commit is
+  hygiene only (grub_initrd_init takes char *argv[]).

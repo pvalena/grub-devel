@@ -1,0 +1,40 @@
+pr327 Investigation Trail (re-review) - clean
+=============================================
+
+MR !327, 10 commits, `grub-core/fs/btrfs.c` only. The branch is not rebased: the two-dot diff against origin/master
+is 5,988 lines, the three-dot (merge-base) diff 399. The review covers the three-dot diff. Nothing was built or run.
+The earlier round's issue (RAID10) is kept in pr327_reasoning.txt for history; it no longer applies.
+
+Phase 0: sanity-scan.sh origin/master...pr327: one "prompt injection" pattern hit, a line from an unrelated master
+commit message (fuzz corpus env vars), not part of this MR. Messages and diff of the 10 commits read afterwards:
+intent matches content.
+
+Commit mapping (old round -> current), checked with `rtb rev` on the old hashes and by comparing the +/- lines of
+`rtb diff OLD^ OLD` and `rtb diff NEW^ NEW`:
+ f34511d2c -> b53cf9936  identical        c6528c707 -> 9624131c3  identical
+ 085ea00fe -> beda93bb6  identical        c16f1be13 -> c0e46d876  identical
+ a12afadcd -> 34cfa5f92  CHANGED (RAID10) 11a8e45c9 -> f7d679f20  identical
+ 2539aa8e0 -> 55fdbe417  identical        a16078014 -> c896e9172  identical
+ 9a5134c6a -> 1c3c748b8  identical        86989a555 -> 004a26371  identical
+None dropped, none added.
+
+Previously reported issue (RAID10, stripe[1] read past a short item) - verified against current source:
+Read grub_btrfs_read_logical() in full at pr327. The RAID10 case now tests
+`nsubstripes != 2 || nstripes < 2` (raw field) and goes to `out` with GRUB_ERR_BAD_FS. The raw check also covers
+raw 0 (effective 1). Remaining RAID10 shapes: nstripes 2 -> divisor 1, stripen 0, indexes stripe[0..1] of 2;
+nstripes 3 -> divisor 1, stripen 0, indexes 0..1; nstripes 5 -> divisor 2, stripen in {0, 2}, max index 3 < 5.
+In general stripen * 2 + i <= nstripes - 1 for nstripes >= 2. The est_chunk_alloc check (32 * nstripes + 48 against
+chunk_avail) then guarantees the array fits the backing memory. Other profiles: SINGLE and RAID1/DUP/C3/C4 require
+nstripes equal to 1 / redundancy; RAID0 stripen < nstripes; RAID5/6 require nparities < nstripes. No exempt case.
+The new message strings use %u with grub_le_to_cpu16 values (promoted int-sized), matching the format.
+
+Other commits: unchanged diffs; the earlier traces still hold (see pr327_reasoning.txt, commits 1-4 and 6-10):
+ - extent_read(): each exit frees the leaf descriptor once, data->extent cleared after free, cache keys written only
+   after a successful read; failure paths return -1.
+ - read_logical(): all former direct returns go through `out:`, which frees the chunk; `return err` equals the old
+   grub_errno assignment.
+ - find_device()/save_ref(): count and capacity committed only after a successful realloc; next() propagates the
+   save_ref() error (needed since depth no longer advances on failure).
+ - check_btrfs_header(): errors now propagate from lower_bound() and next(). Behaviour for filesystems whose
+   tree-block UUID differs from the superblock UUID is not verifiable from the tree.
+Other MRs touching the same functions were not checked in this round.
