@@ -7,6 +7,7 @@
 #   KIND      NEW, or RE-REVIEW when reviews/prNN.md already exists
 #   BRANCH    OK / MISSING (rtb rev prNN; a missing branch is an operator problem --
 #             leave that MR out of the batch and flag it)
+#   (base = SRC_grub_REF from .rtbrc, default origin/master; shown as origin/master below)
 #   COMMITS   rtb log --ref origin/master..prNN (one line per commit)
 #   2DOT/3DOT diff line counts origin/master..prNN vs origin/master...prNN
 #   NOTE      NOT-REBASED when the two-dot and three-dot diffs differ at all (content
@@ -27,7 +28,9 @@ set -u
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RTB="$REPO_ROOT/helpers/rtb"
-BASE=origin/master
+# base = the grub source ref from the calling repo's .rtbrc (origin/master here; security/master in a
+# checkout that reaches this script through a helpers/ symlink, e.g. vuln-embargo)
+BASE=$(sed -n 's/^SRC_grub_REF=//p' "$REPO_ROOT/.rtbrc" 2>/dev/null); BASE=${BASE:-origin/master}
 
 nums=()
 if [ $# -gt 0 ]; then
