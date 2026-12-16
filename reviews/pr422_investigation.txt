@@ -1,0 +1,88 @@
+MR !422 - verification trail (all reads via rtb at pr422; branch is rebased, 247-line diff either way)
+
+Phase 0: sanity-scan.sh clean; commit messages and code show no injection or hidden payloads.
+
+1. bfs read_symlink (1dd4164ca)
+   - ino.size is attacker-controlled u64. Old: grub_size_t symsize; symsize+1 wraps to 0 for 0xFFFFFFFF on 32-bit
+     (and 0xFFFFFFFFFFFFFFFF on 64-bit); grub_malloc (0) then read_bfs_file (len = symsize) writes past the block.
+     Also u64 -> u32 truncation on 32-bit (size 0x1_0000_0001 -> 1).
+   - New: symsize is u64; grub_add (symsize, 1, &alloc_size) is __builtin_add_overflow, which flags a result that
+     does not fit the destination type, so both the wrap and the 32-bit narrowing are caught. After a pass,
+     symsize <= SIZE_MAX-1, so the (grub_size_t) len argument and alloc[symsize] are exact.
+   - Error propagation: GRUB_ERR_OUT_OF_RANGE is set before return NULL; fshelp find_file does
+     "if (!symlink) return grub_errno", so the error is observed (the commit message claim is right).
+     Malloc failure sets errno itself; read failure frees alloc and returns NULL with errno set.
+   - symsize 0: alloc 1 byte, read_bfs_file len 0 returns early, alloc[0] = 0. Fine.
+
+2. bfs read_bfs_attr (67c9f09c6) - only caller is grub_bfs_uuid (8-byte vid on stack)
+   - Old copy = max (len, value_len): value_len up to 65535 overflowed the 8-byte vid. New copy = min.
+     If value_len < 8 the function returns < sizeof (vid), the caller's "== sizeof (vid)" test fails, vid is unused.
+   - Loop: end - ptr is never negative (bsize >= 512 by mount (), inode header ~232 bytes), so the unsigned compare
+     is sound. el_size = 8 + name_len + 3 + value_len (max 8+65535+3+65535, no size_t wrap even on 32-bit) is
+     checked against end - ptr before name/data are touched. This matches the old layout (data = name + name_len + 3,
+     next = data + value_len + 1). The "+1" step is checked again before advancing, so ptr never passes end.
+   - Name match: old test used name[el->name_len] without byte-swap (and could read past the caller string);
+     new test is el_name_len == strlen (name) plus memcmp over el_name_len bytes, all inside the element.
+   - el_name_len == 0 still ends the scan, as before. 16-bit swap helper is right for the non-AFS build this
+     block is compiled in (#ifndef MODE_AFS).
+
+3. bfs double-indirect bounds (b3b1efcba)
+   - l1_entries has nl1_entries entries, l2_entries has nl2_entries valid entries (buffer sized
+     1 << (log2_bsize + 2) bytes, nl2 clamped to the same number). Valid indices are < count, so ">" admitted
+     index == count; with count 0 (malloc (0)) even index 0 was read. ">=" is exact. l2n >= nl2_entries is evaluated
+     after nl2_entries is refreshed for the current l1n, so the order is right. No legitimate read has index == count.
+   - Both paths free l1/l2 before returning the error.
+
+4. bfs btree key offsets (fcf344aa0)
+   - read_b_node allocation: ALIGN_UP (hdr + total_key_len) + count*10; key_data[total_key_len] is inside it
+     whenever count_keys > 0, which is the precondition of both loops.
+   - find_in_b_tree: keylen_idx index (i | 1<<j) - 1 is >= 0 and < count_keys (guard above), so offsets themselves are
+     in bounds; values were clamped for end only. Old: start unclamped (up to 65535) -> key_data + start beyond the
+     node, and start > end made end - start a huge alen, so bfs_strcmp read until a NUL/mismatch. New: both
+     clamped to total_key_len; start > end -> node freed, BAD_FS. start == end == total_key_len gives alen 0 and no
+     read (ac = 0). The i == 0 branch uses start = 0, so it needs no check.
+   - iterate_in_b_tree: start is the previous (clamped) end, so only non-monotonic keylen_idx can trip start > end.
+     Old: key_data[end] = 0 placed before start, key_data + start then unterminated -> hook strlen/print OOB.
+     New: node freed, error set, return 0; grub_bfs_dir returns grub_errno, so the error is reported (entries
+     already hooked stay listed; acceptable).
+   - Legitimate trees have monotonic offsets, so no regression.
+
+5. affs iterate_dir double free (fa4782dac) and 6. dangling parent (c7d1c4fd5)
+   - Old: node = orig_node = zalloc; "." hook receives node and frees it (grub_affs_dir_iter: grub_free (node);
+     fshelp find_file_iter: grub_free (node) on mismatch); then "*node = *dir->parent" wrote into freed memory and the
+     hook got it again; the exit path freed orig_node a further time. Confirmed from both hook implementations.
+   - Old dir->parent was a raw pointer to a node that fshelp frees (pop_element -> free_node unless it is the
+     root) once a path /a/b is resolved, so reading *dir->parent in iterate_dir(b) is a UAF.
+   - New: has_parent / parent_block / parent_mtime copied by value in create_node (dir->block, dir->di.mtime);
+     diropen.has_parent = 0. Remaining readers of ".." data: only grub_affs_dir_iter (node->di.mtime); .. node sets
+     data, block, di.mtime, which is all that is read. No other "->parent" uses remain (grep checked).
+   - Ownership: each hook call gets a fresh zalloc; every "return 1" after a hook call leaves the node to the hook
+     (hook returned nonzero but already freed/stored it); alloc failure returns 1 with errno set; the hashtable
+     paths free only hashtable. create_node sets *node = 0 after the hook, so no stale pointer remains.
+   - iterate_dir allocates the ".." node whenever dir->has_parent, also during lookups (find_file_iter frees it on
+     name mismatch). fshelp find_file never looks ".." up through the fs (go_up_a_level), so the node is ignored
+     there; dropping the parent's full di does not change path resolution. The ".." node has has_parent 0 and is
+     only freed (lookup) or read for di.mtime (listing).
+   - Hardlink path: parent_* set before the hardlink loop and unchanged by it, same as before (parent pointer).
+
+7. f2fs check_dentries (8bdf71fd1)
+   - name_len is already in 1..254 (existing check), slots = ceil (name_len / 8) <= 32. ctx->max is
+     NR_DENTRY_IN_BLOCK (214) or NR_INLINE_DENTRY; filename[] has exactly max rows of 8 bytes and the copy starts
+     at filename[i], so the bytes read are rows i..i+slots-1; "i + slots > max" is the exact bound. No integer
+     overflow (small ints). i advances by slots >= 1, so the loop still terminates.
+   - Failure mode: return 0 without grub_error, same style as the adjacent name_len check. In
+     grub_f2fs_iterate_dir a 0 from check_dentries only abandons the current dentry block (buf freed, fpos advances,
+     next block is scanned); only the inline-dentry path (returns the result directly) ends the listing.
+     No leak (check precedes grub_malloc).
+
+Pre-existing issues seen while reading, outside this diff (source read only, not run, not attributed to the MR):
+   a. bfs read_b_node (AFS: count_keys/total_key_len are u32): total_size is grub_size_t arithmetic; on a 32-bit
+      build count * 2 + count * 8 can wrap (e.g. count_keys 0x1999999A gives 0x1_0000_0004 -> 4), giving a small
+      allocation while the later "i < count_keys" loops index past it. Non-AFS build: 16-bit fields, no wrap.
+   b. bfs read_bfs_file single-indirect path: "err = read_extent (... entries ...)" is never checked before the
+      loop, so on a read error the loop walks uninitialised grub_malloc memory (err is only overwritten if an
+      extent matches).
+   c. affs grub_affs_iterate_dir: "while (next)" follows file.next with no visited/limit guard; a hash chain that
+      loops back never terminates on a crafted image.
+
+Other: no overlap with pr427 (util/import_gcrypt*.sed only). Not built or run; CI compiles.

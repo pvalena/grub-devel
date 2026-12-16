@@ -1,0 +1,3 @@
+ - there's really no need to put `rtb facts` output into agents instructions
+    if we instruct agents to run the command themselves (just duplicating input
+    it without any benefits... I would not call that being token-efficient)
