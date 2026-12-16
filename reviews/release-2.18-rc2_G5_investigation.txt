@@ -1,0 +1,37 @@
+G5 investigation trail (verification notes, rc1..rc2)
+
+Filesystem fixes: each function was read in full at grub-2.18-rc2 (nilfs2 read_symlink, reiserfs read_symlink,
+hfspluscomp read_compressed_real, ntfscomp decomp_block and read_block, bfs read_bfs_file / read_bfs_attr /
+read_symlink / read_b_node / iterate_in_b_tree / find_in_b_tree, affs create_node / iterate_dir / mount,
+f2fs check_dentries). See the G5 section of release-2.18-rc2.md for the per-fix conclusions.
+
+affs: grub-core/fs/fshelp.c find_file handles "." and ".." through its own node stack (go_up_a_level), so the
+".." entry produced by grub_affs_iterate_dir is used only by listings; the node holds data, block, di.mtime.
+
+Build/tooling:
+- c5ec75e57: __grub_efi_api becomes empty under GRUB_UTIL; utilities do not call firmware, so only the calling
+  convention attribute is dropped (fixes x32, where ms_abi is rejected).
+- 1e7fb8ac1 (bootstrap, not run): sets init.defaultObjectFormat=sha1 for the gnulib clone and passes "%Y" to
+  git-merge-changelog. The new default URL https://https.git.savannah.gnu.org/git/gnulib.git looks like a typo
+  but matches gnulib's own build-aux/bootstrap (line 75 and the -c hunk near line 600), fetched with
+  download-scan.sh (scan clean; only compared by grep). DNS/TLS availability of the host was not tested.
+  .gitlab-ci/image/Containerfile still clones from git.savannah.gnu.org and is unaffected.
+- f21deced6: the sed rules rewrite size_t only when not part of a longer identifier (ssize_t, grub_size_t are
+  excluded). The doubled "g" rule handles adjacent tokens ("size_t, size_t"): pass one takes tokens 1, 3, 5,
+  pass two takes 2, 4, 6. No line in gcrypt.h.in consists of a bare size_t (the one case the rules miss). The
+  generated include/grub/gcrypt/gcrypt.h is not in the tree (not verified).
+- da9f41c07: only AC_INIT [2.18~rc1] -> [2.18~rc2] in configure.ac.
+
+Pre-existing notes:
+- bfs/AFS read_b_node: total_size = ALIGN_UP (32 + total_key_len) + count_keys * 2 + count_keys * 8 in
+  grub_size_t. On 32-bit, count_keys = 0x19999999 + k wraps; the allocation is small, read_bfs_file reads only
+  total_size, but iterate_in_b_tree loops count_keys times over keylen_idx / key_values and writes
+  key_data[end]. total_key_len is also unvalidated, so the new start > end clamps do not bound it. Non-AFS BFS
+  uses 16-bit fields. On 64-bit the product does not wrap and the huge malloc fails.
+- ntfscomp: cnt is grub_uint16_t; "cnt -= 2" at cnt == 1 wraps to 65535. Output stays bounded by the new copied
+  checks and decomp_getch is bounded by the run list. A chunk decoding to under 4096 bytes leaves the tail of
+  dest unwritten.
+- hfspluscomp ts: see the G5 section. gzio.c grub_zlib_decompress returns the value of grub_gzio_read_real, which breaks
+  out (goto out when gzio->wp == 0 after inflate_window) at the end of the stream and returns the bytes produced
+  so far; hence a short stream gives ret != ts and the "premature end of compressed" error. The scenario
+  arithmetic: 200000 - 131072 = 68928; last block starts at 196608 and holds 3392 bytes; 100000 - 65536 = 34464.

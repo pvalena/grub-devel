@@ -1,0 +1,85 @@
+G4 investigation trail (all reads at grub-2.18-rc2 via rtb)
+
+Phase 0: sanity-scan over the whole range showed no findings relevant to btrfs.c (URL/credential hits belong to
+other files: configure.ac, an ieee1275 strtok_r use). Commit messages read afterwards: no injection, consistent
+with their diffs.
+
+1. save_ref() (67a1aa13b)
+   depth/allocated/data are now committed only after grub_realloc() succeeded; desc->depth is set last. On
+   failure the descriptor is exactly as before the call, so free_iterator() by the caller frees the old buffer
+   once. Callers: lower_bound() (5 sites, all return err), next() (now returns -err). lower_bound() callers that
+   pass a descriptor free it on error: extent_read (this slice), dir iterate (grub_free(desc.data)), etc.
+   Initial state desc->allocated = 16, so the first doubling is 32; valid trees (<= 8 levels) never grow.
+
+2. find_device() (7d990bfd2)
+   Lookup loop over n_devices_attached unchanged. Grow: needed = attached + 1; new capacity 2*needed+1 computed in
+   a local; tmp = realloc; on failure the old array and counters are untouched and dev_found is closed. The new
+   entry is written at index n_devices_attached and the counter is bumped after. Unmount iterates i = 1 ..
+   n_devices_attached-1 and skips NULL dev, so no uninitialised slot is visible. A not-found device is still
+   cached as {id, NULL} (unchanged behaviour). types: unsigned, grub_mul on unsigned locals - fine.
+
+3. rebuild_raid5() (4ca4977c1)
+   `i < nstripes && buffers[i].data_is_valid`: buffers has nstripes elements (calloc in raid56_read_retry), so
+   the old read of buffers[nstripes] is gone. Second loop unchanged. Pre-existing: early return leaves dest
+   unwritten (see section). RAID6 path (rebuild_raid6 -> grub_raid6_recover_gen) not touched.
+
+4. read_logical() error paths (863237048)
+   Every former `return` after the chunk may have been allocated now sets err and jumps to `out:`, which frees
+   once (if challoc) and returns err when non-zero. Paths checked:
+   - success: falls through chunk_found block, size/buf/addr updated, `out:` frees chunk, err == 0, loop continues.
+     err is re-initialised to 0 on each loop iteration (declaration inside while body).
+   - the read failure branch (`if (err) { grub_errno = err; goto out; }`) - single free.
+   - "chunk stripe index out of range" (pre-existing early return) frees and returns itself - not via out:, so no
+     double free.
+   - the earlier returns before chunk_found (read failure of the chunk, "chunk item too short") free explicitly and
+     return - unchanged.
+   - bootstrap path: challoc == 0, out: only returns err.
+   goto jumps leave the inner block (no VLA / no jump into scope); `grub_size_t avail_stripes` declared mid-block is
+   not skipped by any jump. grub_error() already set grub_errno for the new gotos; for the j-loop break case
+   grub_errno is set explicitly.
+
+5. stripe-array bound (bcea38025)
+   chunk_avail = remainder of bootstrap mapping from chunk (ptr < base + size - sizeof(key) guarantees chunk <
+   base + size, so no wrap), or chsize for chunk-tree items. struct grub_btrfs_chunk_item is 48 bytes without
+   the stripe[]; est = 48 + 32 * nstripes (nstripes effective, 0 -> 1). Valid inputs:
+   - bootstrap entries are 17 + 48 + 32n bytes packed inside sys_chunk_array_size: chunk_avail >= 48 + 32n.
+   - chunk-tree item size is exactly 48 + 32n: est == chsize, passes (">" comparison).
+   Highest stripe index touched, per profile (checked before the loop by `stripen + redundancy > nstripes`):
+   - SINGLE: nstripes == 1, stripen 0, redundancy 1.
+   - DUP / RAID1: nstripes == 2, redundancy 2. RAID1C3: 3, RAID1C4: 4 (redundancy counted by the fall-through).
+   - RAID0: stripen = middle % nstripes < nstripes, redundancy 1.
+   - RAID10: nsubstripes == 2 enforced; stripen = (middle % (nstripes/2 or 1)) * 2, redundancy 2. With nstripes
+     odd (3): nstripes/2 = 1, stripen = 0, +2 <= 3 ok. nstripes < 2 rejected by this commit (nstripes == 1 would
+     have been caught by the stripen+redundancy check anyway; nstripes == 0 -> effective 1 ditto).
+   - RAID5/6: nparities < nstripes enforced; stripen = (high + stripen_in_row) % nstripes; parities_pos =
+     (high + nstripes - nparities) % nstripes, both < nstripes. raid56_read_retry loops i < chunk->nstripes
+     (>= 2 here, so effective == raw) -> bounded by the est check.
+   Type masking: BITS_DONTCARE 0x07 covers data/system/metadata flags, so ordinary metadata/data/system chunks of
+   every profile map to the cases above. No regression for valid filesystems found.
+   RAID10 error message gained "\n" in the dprintf only. The pre-existing avail_stripes limit is separate.
+
+6. next() result (bd1ca913d): `int r` replaces the grub_err_t variable; r < 0 -> return -1, r == 0 or key mismatch
+   -> return pos - pos0. Same semantics, no behaviour change on a signed-enum ABI.
+
+7/8. extent_read() (a32534884, f861d9049) - exit path table for the cache-miss block (desc allocated by
+   lower_bound at entry; data->extent set to NULL right after the free):
+   a. lower_bound fails          -> free_iterator (calloc failure leaves NULL, free(NULL) ok); extent NULL.
+   b. extent not found           -> free_iterator; extent NULL.
+   c. elemsize too short         -> free_iterator; extent NULL.
+   d. malloc fails               -> free_iterator; extent NULL (malloc returned NULL).
+   e. read_logical fails         -> free_iterator, free extent, extent = NULL.
+   f. regular extent too short   -> free_iterator, free extent, extent = NULL (cache keys not yet written).
+   g. hole path (extend <= pos)  -> next() may realloc desc->data; free_iterator right after next() on every
+      outcome (r < 0 return -1, r == 0 / other inode return pos-pos0, continue). desc is a loop-local, so the
+      continue re-enters with a fresh lower_bound; no double free.
+   h. normal path                -> free_iterator at the end of the miss block.
+   Each path frees desc.data exactly once. key_out/elemaddr/elemsize are values, not pointers into desc, so using
+   them after the free is fine (hole path uses key_out after free_iterator: a copy).
+   Cache validity: extstart/extsize/extino/exttree are now written only after the buffer is fully read; any
+   failure leaves extent == NULL, so the hit test `!data->extent || ...` always misses. unmount frees extent once
+   (NULL or live). The earlier `&data->extent->inl` size check is offsetof() in rc2, consistent with the
+   commit message. Return convention for callers (file read at 2419/2726): unchanged (-1 on error with grub_errno
+   set by the failing step; byte count otherwise). One uninstrumented detail: the "extent not found" and "too
+   short" paths call grub_error() after free_iterator - harmless ordering.
+
+Not verified: no build or run (CI builds). No external sources fetched.

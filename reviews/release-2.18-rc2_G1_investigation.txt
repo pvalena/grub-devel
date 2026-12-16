@@ -1,0 +1,59 @@
+G1 verification trail (all reads via rtb at grub-2.18-rc2 unless noted)
+
+Phase 0: sanity-scan of grub-2.18-rc1..grub-2.18-rc2 clean; the "Credentials" hit is strtok_r "token" in
+platform.c (false positive). Messages of the 3 commits read: consistent with diffs.
+
+Commit 1 (8d23a47e1): +854 lines unix/platform.c, install.h prototypes.
+ - Buffers: BOOTDEV_BUFFER 1000; every copy in the peer loops checks (ptr-base)+strlen+2 > BUFFER; seen[] bounded
+   by BOOTDEV_MAX_PATHS in both fc and raid functions. The own_ofpaths loop (add_multiple_raid_bootdevices) checks
+   only seen_count -> issue 4. add_multiple_fc_bootdevices result is already bounded to <1000.
+ - get_ofpathname (platform.c:37) only calls grub_util_error when exec_pipe/fdopen fail; ofpathname failure gives
+   an empty string, which all new callers treat as "no path" (!*p). So no new fatal path on non-RAID systems.
+ - Ownership: seen_disks[] hold xstrdup'd tokens, freed at done:; tokens from strtok_r on member_ofpaths freed
+   after loop; early closedir/free on truncation paths checked (md branch, dm branch, non-dm branch). No leak or
+   double free found. raid_parent_disk uses strndup (unchecked, OOM only).
+ - raid_parent_disk: whole disk detection via /sys/block/<name> existence; partitions never appear there. sda1->sda,
+   nvme4n1p5->nvme4n1, sdp1 keeps 'p' (needs digit before p). Whole-disk md members (sdb, nvme1n1) return NULL and
+   are silently dropped (no PReP possible there anyway).
+ - Scan scope: non-DM branch loops all <disk><digit>|<disk>p<digit> entries and every md holder -> issue 3.
+ - grub_install_register_ieee1275: for PReP, raid detection first; if result has no space (single path) it is
+   freed and old logic runs. nvme: add_multiple_nvme_bootdevices as before. md device: raid function again, error
+   if NULL. FC/nvme-of: after get_ofpathname, same as before plus fc helper. nvsetenv gets one argv containing
+   the whole list (as before for nvme multipath); no shell, no quoting problem.
+ - NVMe ":1" hard-coded (nvram_ofpath_for_disk) - observation.
+
+Commit 2 (aa1a1278d): grub_install_raid_prep_peers + grub-install.c loop.
+ - Path building: "/dev/mapper/<peer><suffix>" only for names starting "mpath", else "/dev/<peer><suffix>". peer
+   names come from sysfs names / dm mapper names (kernel-controlled, no '/' possible in dm names? dm names may not
+   contain '/'; sysfs names none). No command execution with these strings; they go to stat/open via
+   grub_util_get_grub_dev.
+ - Write safety: grub_util_get_grub_dev -> grub_device_open -> is_prep_partition (msdos type 0x41 / GPT PReP GUID)
+   -> write_to_disk -> grub_disk_write (range check via grub_disk_adjust_range, kern/disk.c) => cannot write whole
+   disk or non-PReP partition. Source of peer list = md slaves, i.e. disks in arrays that share a disk with the
+   install disk.
+ - Error state: grub_disk_open (kern/disk.c:296..) fails if grub_errno != 0 at the end; grub_disk_read ends with
+   err = grub_errno (kern/disk.c ~line 640); grub_disk_write returns grub_errno at finish (lib/disk.c:166).
+   util/getroot.c: grub_util_biosdisk_get_grub_dev -> convert_system_partition_to_system_disk sets
+   grub_error(GRUB_ERR_BAD_DEVICE) when stat fails and returns NULL. The loop in grub-install.c never clears
+   grub_errno -> issue 1. Concrete: peer N missing on one member, or dm alias not starting with "mpath".
+ - grub_util_get_grub_dev returns allocated char* (util/getroot.c:118) -> leak (issue 2).
+ - install_device is canonicalised first (symlinks such as by-id), so dm-N branch matches /dev/dm-N from
+   /dev/mapper/*; dm_mapper_name("dm-2")="mpatha1", parent "mpatha" -> suffix "1".
+ - part_suffix when dm_mname NULL falls back to trailing digits of "dm-N" (would be N, wrong) - needs sysfs
+   dm/name missing; effectively unreachable, caught by PReP type check.
+ - Result array freed by the caller (each element and the array) in grub-install.c; peers[] freed on all paths
+   in the builder (dedup path, truncation path, normal).
+
+Commit 3 (0c0dbe7fb): stubs in basic/no_platform.c (AROS) and windows/platform.c. osdep/platform.c dispatch:
+ linux/platform.c, windows (MINGW/CYGWIN), no_platform (AROS only, second MINGW test redundant), else
+ basic/platform.c; platform_unix.c includes unix/platform.c for everything except MINGW/CYGWIN/AROS
+ (Makefile.util.def lists both). Every configuration therefore provides the symbol. OK.
+
+Not verified: real ofpathname behaviour; compile warnings (CI).
+
+Coordinator follow-up (re-verified at rc2): util/getroot.c grub_util_biosdisk_get_grub_dev returns 0 when
+grub_errno != NONE after grub_util_find_partition_start (lines ~337-341), so with stale BAD_DEVICE the next peer
+most likely reports "cannot resolve GRUB device" (issue 1 wording fixed). Former issues 2 (leak) and 4 (own_ofpaths
+bound) demoted to observations; former issue 3 narrowed to the NVRAM list (PReP overwrite is theoretical, gated by
+is_prep_partition and grub_disk_write range check). When raid helper returns >1 path for NVMe, the nvme helper
+branch is not reached (grub_install_register_ieee1275), so splitter handling is bypassed.

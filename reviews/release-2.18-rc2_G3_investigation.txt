@@ -1,0 +1,73 @@
+G3 investigation trail (xfs.c, rc2 source via rtb cat --ref grub-2.18-rc2)
+
+Struct sizes: grub_xfs_inode packed = 176 (v3), v2 core = 100. grub_fshelp_node = 8+8+4 then inode (offset 20),
+padded to 200. fshelp_size(data) = sizeof(node) - 176 + inode_size = end of the on-disk inode image in memory.
+grub_xfs_mount allocates sizeof(data) - 176 + inode_size + 1 (diropen is the last member); iterate_dir_call_hook
+allocates fshelp_size + 1. fshelp.c keeps node pointers only (no struct copy), open() memcpy()s fshelp_size.
+So node + fshelp_size is the true end of every node allocation.
+
+Commit 1: error path in the long-name check now frees dirblock; caller gets 0 and does not touch dirblock. Other
+exits of the block loop (read short, leaf count error, hook return) already free. No double free.
+
+Commit 2: grub_realloc (mm.c): if p->size >= n returns ptr; else grub_malloc, on NULL returns NULL without freeing
+ptr. Old code lost ptr. New code: tmp, goto fail, fail: grub_free(data) frees the original. grub_errno stays
+OUT_OF_MEMORY (fail: only rewrites OUT_OF_RANGE/NONE).
+
+Commit 3: sblock.features2 is grub_uint32_t at its on-disk big-endian value. ~0x20A as int = 0xFFFFFDF5.
+be16_compile_time -> uint16 0xF5FD, ANDed with the raw 32-bit field: on LE the raw low 16 bits are on-disk bytes
+0,1 = the high half of the value, so bits 0..15 were never tested. be32_compile_time swaps all four bytes (the macro
+uses 0xff000000UL for the top byte); same macro already used for sb_features_incompat and FTYPE. Valid v4 features2
+bits in real images: LAZYSBCOUNT 0x2, ATTR2 0x8, PROJID32 0x80, FTYPE 0x200 (all in the supported set).
+CRCBIT 0x100 and PARENT 0x10 appear only on v5 / IRIX and are rejected as in the kernel (from memory).
+
+Commit 4: free entry layout: freetag 0xFFFF, length (be16, multiple of 8, min 8), ..., tag. First entry offset 16
+(v4, XD2B/XD2D) or 64 (v5, 56-byte header + bestfree). New check: skip+2 <= end for reading the length (else 0 and
+rejected), skiplen >= 4 (valid >= 8), skiplen <= end - direntry. Valid: last free entry ends exactly at end ->
+equal, accepted. For nextents == 1 (block format) end = tail - leaf_count*8 and the data region ends there.
+Corrupt: skiplen 0 -> previously infinite loop; skiplen 0xFFF8 -> previously direntry beyond block. Both rejected
+and dirblock freed. skiplen 4..7 is accepted and misaligns direntry; subsequent accesses are bounded by the same
+checks except the pre-existing direntry->len read (see the G3 section).
+
+Commit 5: exts = inode_data(&node->inode) = node->inode + 100/176. nrec = nextents (u32, or u64 with NREXT64 and
+inode v3). exts_end = exts + nrec*16 with grub_mul/grub_add overflow checks, compared to node + fshelp_size. Valid:
+extents live in the data fork inside the inode, so exts_end <= node_end. v3 256-byte inode: 80 bytes = 5 extents.
+Corrupt: nextents 0xFFFFFFFF or nextents_big 2^60 -> mul overflow or beyond end -> BAD_FS. Old check compared to
+node->data + data_size, which only applies to diropen (root) and not to any other node.
+Not tight: bound is the whole inode, not the data fork (di_forkoff); overlap with the attr fork is memory-safe.
+
+Commit 6: btree_fits(keys, nrec, recoffset, limit): recoffset >= 0, nrec <= recoffset, keys + 16*recoffset <= limit
+(keys+ptrs both fit; pointers are read at index i-1+recoffset < 2*recoffset). Root: keys = inode_data + 4,
+recoffset = (fo-1)/2 if fo else (inode_size - (keys - inode))/16. Kernel BMDR_MAXRECS(fork bytes) =
+(8*fo - 4)/16 = floor((2fo-1)/4) = floor((fo-1)/2) because 2fo-1 is odd. fo == 0: v3 512-byte inode -> 20
+(kernel (336-4)/16 = 20); v2 512 -> 25 (kernel (412-4)/16 = 25). End of pointers = inode_data + 4 + 16*maxrecs
+<= inode_data + 8*fo - ... always inside the inode. Corrupt fo = 255 on 256-byte inode: recoffset 127, end =
+180 + 2032 > 256 -> rejected. BMAP blocks: keys = leaf + 24 (v4) or 72 (v5: 24 + 48), recoffset =
+(bsize - hdr)/16, end <= leaf + bsize by floor; interior and leaf blocks have the same capacity (key 8 + ptr 8,
+record 16). Corrupt numrecs 0xFFFF -> nrec > recoffset -> rejected before get_fsb/exts access. Negative recoffset
+(bsize < header, corrupt) is rejected by the recoffset < 0 test. The final (level 0) block is checked too, so the
+exts[ex] loop (ex < nrec) stays inside the block. All error paths free leaf.
+
+Commit 7: level = root->level (be16). Rejected if > 16. Each read block must have level < previous level, then
+level = leaf->level; loop ends at level 0, so at most 17 iterations. Valid tree: root L >= 1, child L-1, ... 0.
+Root with level 0 would be rejected at the first block (0 >= 0); the kernel treats root level 0 as corrupt
+(from memory, not verified). Self-pointing block with level 5 under root 5: 5 >= 5 -> BAD_FS (was infinite loop).
+
+Commit 8: inline: inode_size = 1<<log2_inode (8..11 enforced in sb_valid, which runs before any use),
+data_off = 100 or 176 by inode version (version <= 2 -> 100). data_off <= inode_size always for >= 256.
+size <= inode_size - data_off; size is ssize_t, negative rejected earlier, cast to size_t. strndup stops at NUL.
+Valid: inline target <= data fork <= inode_size - data_off. EXT: unchanged read path, off = 56 on v5 (symlink
+header); numread != size now yields BAD_FS only if grub_errno is 0. find_file() returns grub_errno when
+read_symlink returns NULL, so previously a NULL with errno 0 meant "success, symlink node is the result".
+Default fall-through (BTREE or unknown format) now sets NOT_IMPLEMENTED_YET. log2_inode 8..11 matches the kernel
+sb verifier (XFS_DINODE_MIN_LOG/MAX_LOG, from memory).
+32-bit hosts: size = be64 truncated into ssize_t (pre-existing); only affects which length is read, bounded by the
+inode check.
+
+Follow-up verification (coordinator items, rc2 source):
+- grep data_size in xfs.c: only declaration (274) and assignments (1161, 1187); no reads after commit 5 removed the
+  old bound. Hygiene only.
+- read_symlink EXT: size checked only for < 0 and grub_add(size, 1) overflow, then grub_malloc(size + 1) and
+  grub_xfs_read_file; no bound against the inode or a symlink limit. Inline case is the only one bounded.
+  Zero-fill of sparse extents in the shared read helper not re-read here; the memory claim is stated as possible.
+- Free-entry over-read corrected: skiplen 4..7 misaligns direntry, so with direntry = end - 1 the 2-byte tag read
+  touches end and direntry->len (offset 8) is read at end + 7, i.e. up to 7 bytes beyond end (offset end + 7).
