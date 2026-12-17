@@ -100,7 +100,7 @@ detailed repo write-up in `docs/REVIEW_PROCESS.md` and the agent-facing paths/re
 - Phase 0 sanity scan via the `sanity-check` skill, before any raw branch content (REJECT ⇒ stop).
 - Read source only through `rtb` (call it plainly; `helpers/rtb` where the shell alias is unavailable; never
   an absolute path or an `RTB=` variable; `.rtbrc` registers `grub` as the default source) — never raw
-  `cd grub && git …`. Run `rtb facts` and paste it into subagents.
+  `cd grub && git …`. Agents run `rtb facts` themselves (do not paste its output into prompts).
 - Consult `docs/BUG_PATTERNS.md` (Subsystem → classes map) before Phase 1; append recurring patterns.
 - Bases: `origin/master` for `prNN`, `c160b5861…` for `YYYY-MM-NNNN`. Essential `rtb` commands are in
   "Quick Reference" below.
@@ -216,7 +216,7 @@ shell alias is unavailable):
 rtb log  --ref origin/master..prNN --head 1000  # Count/list commits
 rtb diff --ref origin/master..prNN              # Full diff
 rtb cat  file.c --ref prNN --lines LINE1,LINE2  # Read actual source
-rtb facts                                       # Paths/refs/rules → paste into subagents
+rtb facts                                       # Paths/refs/rules; each agent runs it itself
 
 # Formatting
 awk 'length > 120' reviews/prNN.md            # Check line width

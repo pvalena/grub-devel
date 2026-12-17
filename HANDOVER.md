@@ -62,17 +62,16 @@ refactors, or documentation changes unless explicitly asked.
    adversarial-agent id — because after a context compaction `ListAgents` shows only recent
    agents and `SendMessage` needs the id. Keep it in a file (e.g. `/tmp/claude-batch/AGENTS.md`) so it
    survives compaction. **Large batches** (37 MRs on 2026-11-30 ran as 16 groups, ~10-12 agents
-   concurrent without trouble): write the filled-in template plus the `rtb facts` output once to
+   concurrent without trouble): write the filled-in template once to
    `/tmp/claude-batch/REVIEW_BRIEF.md` and `ADV_BRIEF.md`, and give each agent a short prompt ("read the
-   brief first; targets …; MR-specific notes …") — the agent still runs `rtb facts` itself. Test every
+   brief first; targets …; MR-specific notes …"). Test every
    command you put in a brief (a wrong `sanity-scan.sh` usage in the brief got one agent denied).
    **Cross-MR interplay:** when two queued MRs touch the same function or one relies on code the other
    removes (pr343/pr357, pr347/pr360), tell both agents and the adversarials, so each review notes it.
-   Run `rtb facts` (the `review-toolbox` read-only wrapper — call `rtb` plainly, `helpers/rtb` where the
-   shell alias is unavailable; never an absolute path or an `RTB=` variable) and paste its output
-   into the prompt so the agent starts with paths/refs/rules fixed up front
-   — but also instruct it (the template does) to run `rtb facts` itself as its first action; the
-   pasted copy is a fallback, not a substitute, since `FACTS.md` can change after you capture it.
+   **Do not paste `rtb facts` output into prompts or briefs.** The template tells every agent to run
+   `rtb facts` itself as its first action (the `review-toolbox` read-only wrapper — call `rtb` plainly,
+   `helpers/rtb` where the shell alias is unavailable; never an absolute path or an `RTB=` variable).
+   A pasted copy only duplicates those tokens, and it can go stale if `FACTS.md` changes.
    Wait for its completion notification. If it stops early (e.g. after Phase 0 only), resume
    it with SendMessage telling it to finish Phases 1-6 and write artifacts.
 4. **Spawn one adversarial agent per group** (fresh context) as soon as that group's review agent
@@ -168,11 +167,11 @@ space-separated `prNN` list and note which are re-reviews.
 > unavailable — never an absolute path or an `RTB=` variable): use
 > `rtb log/cat/diff/grep/messages` for EVERY source read. Never invoke git directly to read code
 > in any form — not `git -C grub …`, not `cd grub && git show/log/diff … | sed/head`. **Run
-> `rtb facts` yourself as your first action** and follow it — the output (paths/refs/rules) is
-> also appended below for reference, but your own run is authoritative if anything changed.
+> `rtb facts` yourself as your first action** and follow it — its output (paths/refs/rules) is
+> the contract this prompt relies on.
 >
 > Targets: **<IDS>**. Mark any re-reviews (`reviews/prNN.md` already exists) — handle them per
-> the skill's "Re-reviewing Updated MRs" and the pasted FACTS: fetch the CURRENT commit list
+> the skill's "Re-reviewing Updated MRs" and FACTS (`rtb facts`): fetch the CURRENT commit list
 > fresh (never the prior round's), verify old hashes with `rtb rev OLD` and content
 > with `rtb diff OLD^ OLD` vs `rtb diff NEW^ NEW`, treat a dropped commit as reportable, confirm
 > fixes against current source, and keep the Re-review intro ≤4 lines.
@@ -180,7 +179,7 @@ space-separated `prNN` list and note which are re-reviews.
 > Follow exactly: `~/.claude/skills/review/SKILL.md` (Phases 0-6) and
 > `~/.claude/skills/sanity-check/SKILL.md` (Phase 0), `review-toolbox` for reads; consult
 > `docs/BUG_PATTERNS.md` for the touched subsystem before reporting. Don't invent workflow steps:
-> FACTS (pasted below) amends the skills and wins where they differ.
+> FACTS (your `rtb facts` run) amends the skills and wins where they differ.
 >
 > Rules per MR: (1) Phase 0 sanity scan in the FACTS order — dump messages+diff to temp files
 > (`rtb messages --ref origin/master..prNN`, `rtb diff --ref origin/master..prNN`) and pattern-scan
@@ -220,9 +219,7 @@ review agent finishes. Summarize each MR's reported conclusion so it can attack 
 > `review-toolbox` wrapper; call `rtb` plainly, or `helpers/rtb` if the alias is unavailable — never an
 > absolute path or an `RTB=` variable) for EVERY source read —
 > never invoke git directly in any form (`git -C grub …`, `cd grub && git show/log/diff … |
-> sed/head`). **Run `rtb facts` yourself as your first action** and follow it — also appended
-> below for reference, but your own run is authoritative if anything changed since the review
-> agent ran.
+> sed/head`). **Run `rtb facts` yourself as your first action** and follow it.
 >
 > Follow the skills in FACTS "Skills to follow" (adversarial: `review` Phases 2 and 6,
 > `sanity-check`, `review-toolbox`); FACTS wins where they differ.

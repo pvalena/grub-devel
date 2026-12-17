@@ -1,8 +1,8 @@
 # Review FACTS — GRUB2 upstream MR reviews
 
-Printed by `rtb facts` ahead of the source table, and pasted into every review and
-adversarial subagent prompt. **Run `rtb facts` yourself as your first action** — the pasted
-copy can be stale (resumed agent, or FACTS updated since it was captured); your live run wins.
+Printed by `rtb facts` ahead of the source table. Every review and adversarial subagent runs
+**`rtb facts` itself as its first action**; the orchestrator does not paste this output into
+prompts or briefs, so a live run is the only copy and cannot go stale.
 
 ## What you are reviewing
 

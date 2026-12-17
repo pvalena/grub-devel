@@ -1,7 +1,4 @@
- - there's really no need to put `rtb facts` output into agents instructions
-    if we instruct agents to run the command themselves (just duplicating input
-    it without any benefits... I would not call that being token-efficient)
-
  - based on the release review done, I want you to create a dedicated guide (based on lessons learned; and as 
     a standartized workflow, for next time; to try it out (for real), I want you to run in the same way on rc1, like we did with
     rc2 (same outputs, same investigation).
+    I've also done some final touches to the review (summary file; incorporate the changes as a standard format for release review).

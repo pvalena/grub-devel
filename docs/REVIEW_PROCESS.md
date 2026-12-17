@@ -126,8 +126,8 @@ Bug-class lessons live in `docs/BUG_PATTERNS.md`; notable cases in `MEMORY.md`.
 
 ## Connections easy to miss when reading one document
 
-- **`FACTS.md` is both a file and a prompt.** The orchestrator pastes `rtb facts` (which prints
-  `FACTS.md`) into every agent, and agents re-run it themselves — so editing `FACTS.md` changes the
+- **`FACTS.md` is both a file and a prompt.** Every agent runs `rtb facts` (which prints `FACTS.md`)
+  as its first action; the orchestrator does not paste it. Editing `FACTS.md` therefore changes the
   contract every agent operates under.
 - **House format is an external contract.** Because `submit-review.sh` posts the `.md` verbatim, the
   linter's format rules govern what lands on a public upstream MR — they are not cosmetic.
