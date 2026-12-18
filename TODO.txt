@@ -1,4 +1,4 @@
- - based on the release review done, I want you to create a dedicated guide (based on lessons learned; and as 
-    a standartized workflow, for next time; to try it out (for real), I want you to run in the same way on rc1, like we did with
-    rc2 (same outputs, same investigation).
-    I've also done some final touches to the review (summary file; incorporate the changes as a standard format for release review).
+ - helpers/lint-reviews.sh does not understand release reviews (reviews/release-<ver>.md): it FAILs on the
+    "# AI Review: GRUB release A -> B" header and the ### group sections. Teach it the release format from
+    docs/RELEASE_REVIEW.md section 7 (TL;DR, ## Summary, table, ## G<N> sections with **Commits:**, link
+    lines and footers), so release files get the same automated checks as MR reviews.

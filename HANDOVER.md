@@ -150,6 +150,8 @@ refactors, or documentation changes unless explicitly asked.
   skill for workflow/delegation; bug-class cases live in `docs/BUG_PATTERNS.md`).
 - `docs/BUG_PATTERNS.md` — recurring bug classes + false-positive guards (per subsystem).
 - `docs/REVIEW_PROCESS.md` — detailed procedure. `helpers/lint-reviews.sh` — the linter.
+- `docs/RELEASE_REVIEW.md` — reviewing a whole release range (tags), not MRs: grouping by risk,
+  briefs, gap-hunt pass, report format (`reviews/release-<ver>.md`), `helpers/assemble-release.py`.
 - `~/.claude/skills/review-toolbox/SKILL.md` — `rtb`, the read-only source-inspection wrapper
   used for all `grub/` reads (`.rtbrc` + `FACTS.md` configure it for this repo).
 
