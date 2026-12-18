@@ -6,6 +6,8 @@
 - ieee1275 RAID install: NVRAM `boot-device` lists disks of unrelated md arrays and can drop the real boot peer.
 - relocator: `free_subchunk()` fix is incomplete; a leftover subchunk still hits a NULL dereference (EFI).
 
+## Summary
+
 Range `grub-2.18-rc1..grub-2.18-rc2` (release commit da9f41c07): 40 commits, 26 files. The release commits were
 reviewed directly, not the merge requests that carried them. The range was split into five groups by risk. Each
 group had a review agent and then a separate adversarial agent, and corrections went back to the review agent. All
